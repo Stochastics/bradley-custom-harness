@@ -1,0 +1,15 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bradley-custom-agent"
+version = "0.1.0"
+description = "A minimal, model-agnostic CLI agentic harness"
+requires-python = ">=3.10"
+dependencies = [
+    "litellm",
+]
+
+[project.scripts]
+bradley-custom-agent = "bradley_custom_agent.cli:main"
