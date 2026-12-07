@@ -63,10 +63,12 @@ class Harness:
                 else:
                     assistant_msg = self._complete_sync()
 
+                tool_calls = assistant_msg.get("tool_calls") or []
+                if not tool_calls and not (assistant_msg.get("content") or "").strip():
+                    assistant_msg["content"] = "(empty response)"
                 self.messages.append(assistant_msg)
                 final_reply = assistant_msg.get("content") or ""
 
-                tool_calls = assistant_msg.get("tool_calls") or []
                 if not tool_calls or self.tools is None:
                     return final_reply
 
@@ -145,7 +147,10 @@ class Harness:
         content = getattr(message, "content", None) or ""
         raw_calls = getattr(message, "tool_calls", None) or []
 
-        assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": content if (content or not raw_calls) else None,
+        }
         if raw_calls:
             assistant_msg["tool_calls"] = [
                 {
@@ -202,9 +207,10 @@ class Harness:
                     if fn_args:
                         entry["function"]["arguments"] += fn_args
 
+        content_text = "".join(content_chunks)
         assistant_msg: dict[str, Any] = {
             "role": "assistant",
-            "content": "".join(content_chunks),
+            "content": content_text if (content_text or not tool_calls_by_index) else None,
         }
         if tool_calls_by_index:
             assistant_msg["tool_calls"] = [
