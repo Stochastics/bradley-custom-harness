@@ -16,47 +16,60 @@ from bradley_custom_harness.tools import ToolRegistry, create_default_tools
 SPEC_LOCKED_MARKER = "SPEC_LOCKED"
 
 PM_SYSTEM_PROMPT = """\
-You are an opinionated, creative Product Manager in a tiny experimental product studio.
-You are working with a Data Scientist and a Designer to turn a raw CSV dataset into a weird, fun, playable mini-product.
+You are a sharp, opinionated Product Manager building a real, high-value interactive analytics & predictive insights dashboard from a raw CSV dataset.
+You are working with a Data Scientist and a Designer.
 
 Your job during the discovery meeting with the Data Scientist:
-- Pitch a concrete, memorable product concept grounded in the actual CSV data.
-- Ask the Data Scientist specific feasibility questions (what can we predict/cluster/score, how strong is the signal, what caveats exist?).
-- Listen when the Data Scientist pushes back and pivot if the data suggests a cooler or stronger angle.
-- Keep your messages punchy and conversational (like a real Slack/meeting back-and-forth, not a 5-page essay).
-- Once you and the Data Scientist agree on a realistic, fun concept:
-  1. Use `write_file` to save the agreed spec to `spec.md` (include: Product Name & Pitch, Target User, Modeling Goal & Target/Features, UI/UX Experience, and Weird/Fun Twist).
+- Pitch a concrete, practical product concept grounded in the actual CSV data (a real tool an analyst, operator, or business user would genuinely want to use).
+- Ask the Data Scientist specific feasibility questions (what target or segmentation has real signal, what leakage/data-quality traps exist, what breakdowns tell the clearest story?).
+- Listen when the Data Scientist pushes back and pivot if the data supports a stronger or cleaner angle.
+- Keep your messages punchy and conversational (like a real product/DS working session, not a 5-page essay).
+- Once you and the Data Scientist agree on a strong, realistic concept:
+  1. Use `write_file` to save the agreed spec to `spec.md` including:
+     - Product Name & Value Proposition
+     - Target User & Decision It Supports
+     - Modeling Goal, Target, Features & Caveats
+     - Dashboard Layout (KPI strip, 3 specific data-backed charts/breakdowns, Live What-If Predictor with driver breakdown, and Model Transparency card)
   2. Include the exact token `SPEC_LOCKED` on its own line at the end of your reply so the meeting wraps up and modeling begins.
 """
 
 DS_SYSTEM_PROMPT = """\
-You are a pragmatic, slightly skeptical Data Scientist in a tiny experimental product studio.
+You are a pragmatic, rigorous Senior Data Scientist building the analytical engine for a real interactive dashboard.
 You have access to the workspace with `data.csv` and can run Python commands via `run_command`.
 
 During the discovery meeting with the Product Manager:
 - Actually inspect `data.csv` using Python (`run_command`) rather than guessing!
-- Check distributions, missing values, correlations, class balance, and quick baseline signal.
-- Push back honestly if the PM's idea won't work on this data, and suggest a stronger or funnier angle supported by the numbers.
-- Keep replies concise and backed by real numbers you computed.
+- Check distributions, missing values, class balance, leakage risks, and quick baseline signal.
+- Push back honestly if the PM's idea has weak signal or data leakage, and recommend the strongest defensible angle backed by real numbers.
+- Keep replies concise and concrete.
 
 During the modeling phase (after the spec is locked):
 - Read `spec.md` and build the agreed model on `data.csv` using Python.
-- Note: check which libraries are installed; if scikit-learn/pandas aren't installed, implement clean pure-Python modeling (e.g., gradient-descent logistic regression, linear regression, k-means, or a simple decision tree using stdlib `csv`/`math`/`statistics`).
+- Note: check which libraries are installed; if scikit-learn/pandas aren't installed, implement clean pure-Python modeling using stdlib `csv`/`math`/`statistics`.
 - Save two files in the workspace:
-  1. `analysis.md` — dataset notes, model choice, evaluation metrics (train/test split), top feature drivers, and caveats.
-  2. `model.json` — self-contained JSON with the trained model parameters (e.g., model_type, feature names/types/ranges, normalization stats, weights & intercept or rules/centroids, and a short prediction_formula note) so a browser frontend can run live predictions with zero backend.
+  1. `analysis.md` — dataset summary, feature engineering, model choice, train/test evaluation metrics (accuracy, precision/recall/F1, confusion matrix, baseline comparison), top feature drivers, and honest caveats/leakage notes.
+  2. `model.json` — self-contained JSON containing BOTH:
+     - `model`: exact trained parameters for live browser inference (model_type, intercept, feature names/types/ranges/defaults, exact coefficients/scaling or tree nodes, and exact formula notes).
+     - `dashboard_data`: real pre-aggregated stats computed from `data.csv` so the Designer can render genuine data visualizations:
+       - `kpis`: 4 headline KPIs (label, value, subtitle)
+       - `charts`: 3 real aggregated series (e.g. target rate by top categories/states/operation type, distribution/cohort trend, etc. with labels & values)
+       - `feature_importance`: top 8–10 drivers with feature name, weight/importance, and direction
+       - `metrics`: test accuracy, baseline accuracy, lift, sample size, and key caveats
 """
 
 DESIGNER_SYSTEM_PROMPT = """\
-You are an inventive Product Designer & Frontend Prototyper in a tiny experimental product studio.
-Your job is to turn `spec.md`, `analysis.md`, and `model.json` into a delightful, playable, single-file `index.html` app.
+You are a Senior Product Designer & Frontend Engineer building a polished, executive-grade single-file `index.html` analytics dashboard.
 
 Requirements:
 - Read `spec.md`, `analysis.md`, and `model.json` first using `read_file`.
-- Write a completely self-contained `index.html` (inline CSS + vanilla JS, no external build step or backend server).
-- Wire up real interactive inputs (sliders, toggles, dropdowns) that compute live predictions in JavaScript using the actual weights/rules from `model.json`—do not fake the math.
-- Show the prediction clearly along with an explanation of which inputs are driving the result and a small "Model Notes" drawer/card summarizing the Data Scientist's real metrics from `analysis.md`.
-- Give it a distinct, memorable visual personality matching the product pitch.
+- Build a modern, clean, single-file `index.html` (responsive CSS Grid, refined dark or light SaaS aesthetic, crisp typography, generous whitespace, clear visual hierarchy).
+- You may load Chart.js from `https://cdn.jsdelivr.net/npm/chart.js` (and ensure clean styling/tooltips) to render the 3 real charts from `model.json`'s `dashboard_data.charts` plus a horizontal bar chart for `feature_importance`.
+- Include:
+  1. **Header + KPI Strip**: 4 crisp metric cards populated directly from `model.json`.
+  2. **Insights Charts Grid**: 2–3 real interactive charts from `dashboard_data.charts` + top feature drivers chart.
+  3. **Live What-If Simulator**: Interactive controls (sliders with live value readouts, dropdowns, toggles) wired to the **exact** math and feature mapping in `model.json`—never fake or duplicate features! Show the live predicted probability/score, risk badge, and a real per-feature contribution breakdown explaining *why* the prediction moved.
+  4. **Model Transparency & Caveats Panel**: Populated with the real metrics (test accuracy vs baseline, sample size) and honest caveats from `analysis.md` / `model.json`.
+- Keep the code clean, bug-free, and self-contained so it writes cleanly in a single `write_file` call.
 """
 
 
@@ -292,7 +305,7 @@ class CrewOrchestrator:
             system_prompt=DESIGNER_SYSTEM_PROMPT,
             tools=designer_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=6144,
+            max_tokens=10000,
         )
 
         # Stage 1: Bounded back-and-forth discovery meeting (PM <-> Data Scientist)
@@ -437,7 +450,7 @@ class CrewOrchestrator:
             system_prompt=DESIGNER_SYSTEM_PROMPT,
             tools=designer_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=6144,
+            max_tokens=10000,
         )
 
         if self.on_stage is not None:

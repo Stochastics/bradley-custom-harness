@@ -108,7 +108,7 @@ def create_default_tools(cwd: str | Path | None = None) -> ToolRegistry:
             return "(empty directory)"
         return "\n".join(entries)
 
-    def read_file(path: str, start_line: int = 1, end_line: int = 200) -> str:
+    def read_file(path: str, start_line: int = 1, end_line: int = 500) -> str:
         target = _resolve_path(base_dir, path)
         if not target.exists():
             return f"Error: file not found: {path}"
@@ -193,7 +193,7 @@ def create_default_tools(cwd: str | Path | None = None) -> ToolRegistry:
                     "properties": {
                         "path": {"type": "string", "description": "Path to the file."},
                         "start_line": {"type": "integer", "description": "1-based start line (default 1)."},
-                        "end_line": {"type": "integer", "description": "1-based end line inclusive (default 200)."},
+                        "end_line": {"type": "integer", "description": "1-based end line inclusive (default 500)."},
                     },
                     "required": ["path"],
                 },

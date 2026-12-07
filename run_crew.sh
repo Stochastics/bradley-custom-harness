@@ -9,10 +9,9 @@ elif [[ "${1:-}" != -* ]]; then
   shift
 fi
 
-exec .venv/bin/python -m bradley_custom_harness.crew_cli "${ARGS[@]}" \
-  --pm-model openrouter/x-ai/grok-4.3 \
+exec .venv/bin/python -m bradley_custom_harness.crew_cli ${ARGS[@]+"${ARGS[@]}"} \
+  --pm-model openrouter/mistralai/mistral-large-4-0 \
   --ds-model openrouter/deepseek/deepseek-v3.2 \
-  --designer-model openrouter/qwen/qwen3-coder-next \
-  --goal "make it slightly unhinged" \
+  --designer-model openrouter/openai/gpt-5-mini \
   -y \
   "$@"
