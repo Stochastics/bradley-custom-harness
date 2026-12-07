@@ -14,3 +14,4 @@ dependencies = [
 [project.scripts]
 bradley-custom-harness = "bradley_custom_harness.cli:main"
 bch = "bradley_custom_harness.cli:main"
+bch-crew = "bradley_custom_harness.crew_cli:main"

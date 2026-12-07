@@ -1,20 +1,29 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from bradley_custom_harness.cli import main
 from bradley_custom_harness.harness import Harness
+from bradley_custom_harness.tools import create_default_tools
 
 
-def _make_sync_response(text: str) -> SimpleNamespace:
+def _make_sync_response(text: str, tool_calls=None) -> SimpleNamespace:
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text))]
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=text, tool_calls=tool_calls)
+            )
+        ]
     )
 
 
 def _make_stream_response(chunks: list[str]) -> list[SimpleNamespace]:
     return [
-        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=c))])
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content=c, tool_calls=None))]
+        )
         for c in chunks
     ]
 
@@ -58,6 +67,96 @@ class TestHarness(unittest.TestCase):
             harness.send("Hi", stream=False)
 
         self.assertEqual(harness.messages, [{"role": "system", "content": "sys"}])
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_sync_tool_call_loop(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            Path(tmp, "note.txt").write_text("hello world\n", encoding="utf-8")
+            tools = create_default_tools(cwd=tmp)
+            harness = Harness(model="openai/gpt-4o", system_prompt="", tools=tools)
+
+            tool_call = SimpleNamespace(
+                id="call_1",
+                type="function",
+                function=SimpleNamespace(name="read_file", arguments='{"path": "note.txt"}'),
+            )
+            mock_completion.side_effect = [
+                _make_sync_response("", tool_calls=[tool_call]),
+                _make_sync_response("The file says hello world."),
+            ]
+
+            reply = harness.send("Read note.txt", stream=False)
+
+            self.assertEqual(reply, "The file says hello world.")
+            self.assertEqual(mock_completion.call_count, 2)
+            tool_msgs = [m for m in harness.messages if m["role"] == "tool"]
+            self.assertEqual(len(tool_msgs), 1)
+            self.assertIn("hello world", tool_msgs[0]["content"])
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_stream_tool_call_assembly_and_confirmation_denial(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            tools = create_default_tools(cwd=tmp)
+            harness = Harness(model="openai/gpt-4o", system_prompt="", tools=tools)
+
+            stream_step_1 = [
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        index=0,
+                                        id="call_stream_1",
+                                        function=SimpleNamespace(name="write_file", arguments='{"path": "a.txt", '),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                ),
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        index=0,
+                                        id=None,
+                                        function=SimpleNamespace(name=None, arguments='"content": "hi"}'),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                ),
+            ]
+            stream_step_2 = _make_stream_response(["Okay, ", "skipped."])
+            mock_completion.side_effect = [stream_step_1, stream_step_2]
+
+            reply = harness.send(
+                "Create a.txt",
+                stream=True,
+                confirm_tool=lambda name, args: False,
+            )
+
+            self.assertEqual(reply, "Okay, skipped.")
+            self.assertFalse(Path(tmp, "a.txt").exists())
+            tool_msgs = [m for m in harness.messages if m["role"] == "tool"]
+            self.assertEqual(tool_msgs[0]["content"], "Tool execution denied by user.")
+
+    def test_default_tools_roundtrip(self) -> None:
+        with TemporaryDirectory() as tmp:
+            tools = create_default_tools(cwd=tmp)
+
+            self.assertIn("Wrote", tools.execute("write_file", {"path": "demo.txt", "content": "alpha\nbeta\n"}))
+            self.assertIn("demo.txt", tools.execute("list_files", {}))
+            self.assertIn("1: alpha", tools.execute("read_file", {"path": "demo.txt"}))
+            self.assertIn("Updated", tools.execute("edit_file", {"path": "demo.txt", "old_text": "beta", "new_text": "gamma"}))
+            self.assertIn("2: gamma", tools.execute("read_file", {"path": "demo.txt"}))
+            self.assertIn("exit_code: 0", tools.execute("run_command", {"command": "echo ok"}))
 
     def test_cli_missing_model_returns_2(self) -> None:
         with patch.dict("os.environ", {}, clear=True):

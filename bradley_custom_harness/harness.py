@@ -1,4 +1,5 @@
 from collections.abc import Callable
+import json
 import os
 from typing import Any
 
@@ -6,22 +7,31 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 import litellm
 
+from bradley_custom_harness.tools import ToolRegistry
+
 DEFAULT_SYSTEM_PROMPT = (
-    "You are a helpful, concise CLI coding assistant. "
+    "You are a helpful, concise CLI coding assistant running in the user's terminal. "
+    "Use the provided tools when you need to inspect files, edit code, or run commands. "
     "Answer clearly and directly."
 )
 
 
 class Harness:
-    """Minimal model-agnostic conversation loop backed by LiteLLM."""
+    """Minimal model-agnostic agentic loop backed by LiteLLM."""
 
     def __init__(
         self,
         model: str,
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+        tools: ToolRegistry | None = None,
+        max_steps: int = 12,
+        max_tokens: int | None = None,
     ) -> None:
         self.model = model
         self.system_prompt = system_prompt
+        self.tools = tools
+        self.max_steps = max_steps
+        self.max_tokens = max_tokens
         self.messages: list[dict[str, Any]] = []
         self.reset()
 
@@ -37,46 +47,167 @@ class Harness:
         *,
         stream: bool = True,
         on_delta: Callable[[str], None] | None = None,
+        on_tool_call: Callable[[str, dict[str, Any]], None] | None = None,
+        on_tool_result: Callable[[str, str], None] | None = None,
+        confirm_tool: Callable[[str, dict[str, Any]], bool] | None = None,
     ) -> str:
-        """Send a user message, update history, and return the assistant reply."""
+        """Send a user message, run any tool calls in a loop, and return the final reply."""
+        checkpoint = len(self.messages)
         self.messages.append({"role": "user", "content": user_input})
 
+        final_reply = ""
         try:
-            if stream:
-                reply = self._complete_stream(on_delta=on_delta)
-            else:
-                reply = self._complete_sync()
+            for _ in range(self.max_steps):
+                if stream:
+                    assistant_msg = self._complete_stream(on_delta=on_delta)
+                else:
+                    assistant_msg = self._complete_sync()
+
+                self.messages.append(assistant_msg)
+                final_reply = assistant_msg.get("content") or ""
+
+                tool_calls = assistant_msg.get("tool_calls") or []
+                if not tool_calls or self.tools is None:
+                    return final_reply
+
+                for tc in tool_calls:
+                    fn = tc["function"]
+                    name = fn["name"]
+                    raw_args = fn.get("arguments") or "{}"
+
+                    try:
+                        parsed_args = json.loads(raw_args)
+                        if not isinstance(parsed_args, dict):
+                            raise ValueError("Tool arguments must be a JSON object.")
+                    except Exception as exc:
+                        result = f"Error: invalid JSON arguments for '{name}': {exc}"
+                        if on_tool_result is not None:
+                            on_tool_result(name, result)
+                        self.messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "name": name,
+                                "content": result,
+                            }
+                        )
+                        continue
+
+                    if on_tool_call is not None:
+                        on_tool_call(name, parsed_args)
+
+                    tool = self.tools.get(name)
+                    if (
+                        tool is not None
+                        and tool.requires_confirmation
+                        and confirm_tool is not None
+                        and not confirm_tool(name, parsed_args)
+                    ):
+                        result = "Tool execution denied by user."
+                    else:
+                        result = self.tools.execute(name, parsed_args)
+
+                    if on_tool_result is not None:
+                        on_tool_result(name, result)
+
+                    self.messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "name": name,
+                            "content": result,
+                        }
+                    )
+
+            return final_reply
         except Exception:
-            # Roll back the user turn if the provider call fails.
-            self.messages.pop()
+            # Roll back uncommitted turn messages if the provider call fails.
+            del self.messages[checkpoint:]
             raise
 
-        self.messages.append({"role": "assistant", "content": reply})
-        return reply
+    def _completion_kwargs(self, *, stream: bool) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": self.messages,
+            "stream": stream,
+        }
+        if self.max_tokens is not None:
+            kwargs["max_tokens"] = self.max_tokens
+        if self.tools is not None:
+            schemas = self.tools.schemas()
+            if schemas:
+                kwargs["tools"] = schemas
+        return kwargs
 
-    def _complete_sync(self) -> str:
-        response = litellm.completion(
-            model=self.model,
-            messages=self.messages,
-            stream=False,
-        )
-        content = response.choices[0].message.content
-        return content or ""
+    def _complete_sync(self) -> dict[str, Any]:
+        response = litellm.completion(**self._completion_kwargs(stream=False))
+        message = response.choices[0].message
+        content = getattr(message, "content", None) or ""
+        raw_calls = getattr(message, "tool_calls", None) or []
+
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
+        if raw_calls:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": getattr(tc, "type", "function") or "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments or "{}",
+                    },
+                }
+                for tc in raw_calls
+            ]
+        return assistant_msg
 
     def _complete_stream(
         self,
         on_delta: Callable[[str], None] | None = None,
-    ) -> str:
-        chunks: list[str] = []
-        response = litellm.completion(
-            model=self.model,
-            messages=self.messages,
-            stream=True,
-        )
+    ) -> dict[str, Any]:
+        content_chunks: list[str] = []
+        tool_calls_by_index: dict[int, dict[str, Any]] = {}
+
+        response = litellm.completion(**self._completion_kwargs(stream=True))
         for chunk in response:
-            delta = chunk.choices[0].delta.content
-            if delta:
-                chunks.append(delta)
+            delta = chunk.choices[0].delta
+
+            text = getattr(delta, "content", None)
+            if text:
+                content_chunks.append(text)
                 if on_delta is not None:
-                    on_delta(delta)
-        return "".join(chunks)
+                    on_delta(text)
+
+            delta_calls = getattr(delta, "tool_calls", None) or []
+            for tc in delta_calls:
+                idx = getattr(tc, "index", 0)
+                if idx is None:
+                    idx = 0
+                entry = tool_calls_by_index.setdefault(
+                    idx,
+                    {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    },
+                )
+                tc_id = getattr(tc, "id", None)
+                if tc_id:
+                    entry["id"] = tc_id
+                fn = getattr(tc, "function", None)
+                if fn is not None:
+                    fn_name = getattr(fn, "name", None)
+                    if fn_name:
+                        entry["function"]["name"] += fn_name
+                    fn_args = getattr(fn, "arguments", None)
+                    if fn_args:
+                        entry["function"]["arguments"] += fn_args
+
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": "".join(content_chunks),
+        }
+        if tool_calls_by_index:
+            assistant_msg["tool_calls"] = [
+                tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index)
+            ]
+        return assistant_msg
