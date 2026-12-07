@@ -6,10 +6,12 @@ import unittest
 from unittest.mock import patch
 
 from bradley_custom_harness.crew import (
+    REVIEW_APPROVED_MARKER,
     SPEC_LOCKED_MARKER,
     CrewConfig,
     CrewOrchestrator,
     summarize_csv,
+    validate_html_js,
 )
 from bradley_custom_harness.crew_cli import main as crew_main
 
@@ -85,9 +87,16 @@ class TestCrew(unittest.TestCase):
                 _make_sync_response("Saved analysis.md and model.json."),
                 _make_sync_response(
                     "",
-                    tool_calls=[_write_tool_call("c4", "index.html", "<html><body>Deploy Risk Oracle</body></html>")],
+                    tool_calls=[
+                        _write_tool_call(
+                            "c4",
+                            "index.html",
+                            "<html><body><script>const x = 1;</script></body></html>",
+                        )
+                    ],
                 ),
                 _make_sync_response("Built index.html!"),
+                _make_sync_response(f"Looks clean and passes node --check.\n{REVIEW_APPROVED_MARKER}"),
             ]
 
             config = CrewConfig(
@@ -95,6 +104,7 @@ class TestCrew(unittest.TestCase):
                 ds_model="anthropic/claude-sonnet-4-5",
                 designer_model="gemini/gemini-2.5-flash",
                 max_rounds=3,
+                max_review_rounds=2,
                 stream=False,
                 auto_approve=True,
             )
@@ -102,6 +112,8 @@ class TestCrew(unittest.TestCase):
 
             self.assertEqual(result.rounds_completed, 2)
             self.assertTrue(result.spec_locked)
+            self.assertTrue(result.review_approved)
+            self.assertEqual(result.review_rounds_completed, 1)
             self.assertTrue(all(result.artifacts.values()), f"Missing artifacts: {result.artifacts}")
 
             trace_lines = (result.run_dir / "trace.jsonl").read_text(encoding="utf-8").splitlines()
@@ -137,8 +149,18 @@ class TestCrew(unittest.TestCase):
                 ),
                 _make_sync_response("Wrote modeling files."),
                 _make_sync_response("Shall I build index.html?"),
-                _make_sync_response("", tool_calls=[_write_tool_call("c4", "index.html", "<html></html>")]),
+                _make_sync_response(
+                    "",
+                    tool_calls=[
+                        _write_tool_call(
+                            "c4",
+                            "index.html",
+                            "<html><body><script>const ok = true;</script></body></html>",
+                        )
+                    ],
+                ),
                 _make_sync_response("Wrote index.html."),
+                _make_sync_response(f"Clean.\n{REVIEW_APPROVED_MARKER}"),
             ]
 
             config = CrewConfig(
@@ -146,6 +168,7 @@ class TestCrew(unittest.TestCase):
                 ds_model="openai/gpt-4o",
                 designer_model="openai/gpt-4o",
                 max_rounds=1,
+                max_review_rounds=1,
                 stream=False,
                 auto_approve=True,
             )
@@ -154,6 +177,75 @@ class TestCrew(unittest.TestCase):
             self.assertEqual(result.rounds_completed, 1)
             self.assertTrue(result.spec_locked)
             self.assertTrue(result.artifacts["spec.md"])
+
+    def test_validate_html_js_catches_syntax_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            bad = Path(tmp, "bad.html")
+            bad.write_text("<html><body><script>const x = { a: 1 ;</script></body></html>", encoding="utf-8")
+            ok_bad, report_bad = validate_html_js(bad)
+            self.assertFalse(ok_bad)
+            self.assertIn("syntax error", report_bad.lower())
+
+            good = Path(tmp, "good.html")
+            good.write_text("<html><body><script>const x = { a: 1 };</script></body></html>", encoding="utf-8")
+            ok_good, report_good = validate_html_js(good)
+            self.assertTrue(ok_good)
+            self.assertIn("PASS", report_good)
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_reflection_loop_fixes_broken_js_and_approves(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp, "existing_run")
+            run_dir.mkdir()
+            (run_dir / "spec.md").write_text("# Spec", encoding="utf-8")
+            (run_dir / "analysis.md").write_text("# Analysis", encoding="utf-8")
+            (run_dir / "model.json").write_text("{}", encoding="utf-8")
+
+            mock_completion.side_effect = [
+                # Designer initial broken JS
+                _make_sync_response(
+                    "",
+                    tool_calls=[
+                        _write_tool_call(
+                            "d1",
+                            "index.html",
+                            "<html><body><script>const broken = { a: 1;</script></body></html>",
+                        )
+                    ],
+                ),
+                _make_sync_response("Initial HTML written."),
+                # Reviewer Round 1 rejects (even if it tried to say APPROVED, js_ok=False blocks it!)
+                _make_sync_response("1. Fix missing closing brace in script."),
+                # Designer fixes JS
+                _make_sync_response(
+                    "",
+                    tool_calls=[
+                        _write_tool_call(
+                            "d2",
+                            "index.html",
+                            "<html><body><script>const fixed = { a: 1 };</script></body></html>",
+                        )
+                    ],
+                ),
+                _make_sync_response("Fixed brace."),
+                # Reviewer Round 2 approves
+                _make_sync_response(f"All clear!\n{REVIEW_APPROVED_MARKER}"),
+            ]
+
+            config = CrewConfig(
+                pm_model="openai/gpt-4o",
+                ds_model="openai/gpt-4o",
+                designer_model="openai/gpt-4o",
+                reviewer_model="openai/gpt-4o",
+                max_review_rounds=2,
+                stream=False,
+                auto_approve=True,
+            )
+            result = CrewOrchestrator(config).run_design_only(run_dir)
+
+            self.assertTrue(result.review_approved)
+            self.assertEqual(result.review_rounds_completed, 2)
+            self.assertTrue(result.artifacts["review_notes.md"])
 
     def test_crew_cli_missing_model_returns_2(self) -> None:
         with patch.dict("os.environ", {}, clear=True):

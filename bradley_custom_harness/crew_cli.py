@@ -45,11 +45,18 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pm-model", help="Override model for the Product Manager agent.")
     parser.add_argument("--ds-model", help="Override model for the Data Scientist agent.")
     parser.add_argument("--designer-model", help="Override model for the Designer agent.")
+    parser.add_argument("--reviewer-model", help="Override model for the QA Reviewer agent (defaults to PM model).")
     parser.add_argument(
         "--rounds",
         type=int,
         default=3,
         help="Maximum back-and-forth discovery meeting rounds between PM and Data Scientist (default: 3).",
+    )
+    parser.add_argument(
+        "--review-rounds",
+        type=int,
+        default=2,
+        help="Maximum QA Reviewer <-> Designer reflection rounds on index.html (default: 2, 0 to disable).",
     )
     parser.add_argument(
         "--goal",
@@ -155,7 +162,9 @@ def main(argv: list[str] | None = None) -> int:
         pm_model=pm_model,
         ds_model=ds_model,
         designer_model=designer_model,
+        reviewer_model=args.reviewer_model,
         max_rounds=args.rounds,
+        max_review_rounds=args.review_rounds,
         goal=args.goal,
         stream=stream,
         auto_approve=args.yes,
@@ -190,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         status = "ok" if exists else "missing"
         print(f"  - {name:24s} [{status}]")
     if result.artifacts.get("index.html"):
-        print(f"\nOpen prototype: open {result.run_dir / 'index.html'}")
+        print(f"\nRun this to open the dashboard:\n  open {result.run_dir / 'index.html'}")
     return 0
 
 

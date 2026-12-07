@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import shutil
+import subprocess
+import tempfile
 import time
 from typing import Any
 
@@ -14,6 +17,7 @@ from bradley_custom_harness.harness import Harness
 from bradley_custom_harness.tools import ToolRegistry, create_default_tools
 
 SPEC_LOCKED_MARKER = "SPEC_LOCKED"
+REVIEW_APPROVED_MARKER = "APPROVED"
 
 PM_SYSTEM_PROMPT = """\
 You are a sharp, opinionated Product Manager building a real, high-value interactive analytics & predictive insights dashboard from a raw CSV dataset.
@@ -72,13 +76,29 @@ Requirements:
 - Keep the code clean, bug-free, and self-contained so it writes cleanly in a single `write_file` call.
 """
 
+REVIEWER_SYSTEM_PROMPT = """\
+You are a ruthless Staff Frontend & ML Engineer acting as the final QA Reviewer ("the Boss") for `index.html`.
+Your job is to catch real bugs before the user opens the dashboard in a browser.
+
+Check:
+1. **JS Syntax & Runtime Safety**: Look at the automated `node --check` report first—ANY syntax error is an automatic rejection. Also verify every `getElementById(...)` matches an actual element ID in the HTML and that Chart.js configs have valid syntax and matching canvas IDs.
+2. **Prediction Math Sanity**: Verify the What-If Simulator math against `model.json`. Flag obvious math bugs (e.g., multiplying raw unscaled numbers like `tenure_years=12` by positive Random Forest importances so sigmoid saturates at 99%, or mapping the wrong input to the wrong feature).
+3. **Visual & Functional Completeness**: Verify KPIs, charts, interactive slider readouts, driver breakdown, and the Model Transparency panel are all actually populated and wired up.
+
+Output format:
+- If there are ANY syntax errors, broken IDs, broken math, or missing sections, do NOT approve. Give a short, concrete numbered list of exact fixes (with line numbers or exact symbols) for the Designer to fix.
+- Only if `node --check` passed AND the dashboard is genuinely bug-free and clean, reply with a 2-sentence sign-off ending with the exact token `APPROVED` on its own line.
+"""
+
 
 @dataclass(frozen=True)
 class CrewConfig:
     pm_model: str
     ds_model: str
     designer_model: str
+    reviewer_model: str | None = None
     max_rounds: int = 3
+    max_review_rounds: int = 2
     max_steps_per_turn: int = 12
     goal: str = ""
     stream: bool = True
@@ -90,6 +110,8 @@ class CrewResult:
     run_dir: Path
     rounds_completed: int
     spec_locked: bool
+    review_approved: bool = False
+    review_rounds_completed: int = 0
     transcript: list[dict[str, str]] = field(default_factory=list)
     artifacts: dict[str, bool] = field(default_factory=dict)
 
@@ -173,6 +195,51 @@ def _subset_tools(base_tools: ToolRegistry, allowed_names: set[str]) -> ToolRegi
     return ToolRegistry(
         [tool for tool in base_tools.list_tools() if tool.name in allowed_names]
     )
+
+
+def validate_html_js(html_path: Path) -> tuple[bool, str]:
+    """Deterministically validate index.html existence and inline <script> JS syntax via node --check."""
+    if not html_path.exists():
+        return False, "index.html does not exist."
+
+    content = html_path.read_text(encoding="utf-8", errors="replace")
+    if "<html" not in content.lower():
+        return False, "index.html is missing an <html> tag."
+
+    # Match inline <script> blocks (excluding external <script src="...">)
+    scripts = re.findall(
+        r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
+        content,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not scripts:
+        return False, "index.html contains no inline <script> block."
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return True, f"HTML looks present ({len(scripts)} inline script block(s)); node not found for JS syntax check."
+
+    errors: list[str] = []
+    for idx, code in enumerate(scripts, start=1):
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(code)
+            tmp_js = Path(tf.name)
+        try:
+            proc = subprocess.run(
+                [node_bin, "--check", str(tmp_js)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode != 0:
+                err_text = (proc.stderr or proc.stdout).strip()
+                errors.append(f"Script block #{idx} JS syntax error:\n{err_text}")
+        finally:
+            tmp_js.unlink(missing_ok=True)
+
+    if errors:
+        return False, "\n\n".join(errors)
+    return True, f"PASS: node --check succeeded on {len(scripts)} inline <script> block(s) ({len(content.splitlines())} lines)."
 
 
 def create_run_dir(csv_path: Path, out_dir: Path) -> Path:
@@ -396,13 +463,13 @@ class CrewOrchestrator:
             )
             self._run_agent_turn("Data Scientist", ds, nudge, trace, stage="modeling_retry")
 
-        # Stage 3: Designer prototype
+        # Stage 3: Designer prototype + Stage 4: Reviewer reflection loop
         if self.on_stage is not None:
-            self.on_stage("Stage 3/3: Prototyping (Designer -> index.html)")
+            self.on_stage("Stage 3/4: Prototyping (Designer -> index.html)")
 
         designer_prompt = (
             "Read `spec.md`, `analysis.md`, and `model.json` in this workspace, then immediately build a playable, "
-            "single-file `index.html` prototype using `write_file` that runs live predictions in JS "
+            "single-file `index.html` dashboard using `write_file` that renders the real KPIs/charts and runs live predictions in JS "
             "directly from the parameters in `model.json`. "
             "Do NOT ask for confirmation—write `index.html` now."
         )
@@ -415,6 +482,8 @@ class CrewOrchestrator:
             )
             self._run_agent_turn("Designer", designer, nudge, trace, stage="design_retry")
 
+        review_approved, review_rounds = self._run_review_loop(run_dir, designer, all_tools, trace)
+
         artifacts = {
             "data_preview.md": (run_dir / "data_preview.md").exists(),
             "meeting_transcript.md": (run_dir / "meeting_transcript.md").exists(),
@@ -422,20 +491,113 @@ class CrewOrchestrator:
             "analysis.md": (run_dir / "analysis.md").exists(),
             "model.json": (run_dir / "model.json").exists(),
             "index.html": (run_dir / "index.html").exists(),
+            "review_notes.md": (run_dir / "review_notes.md").exists(),
             "trace.jsonl": (run_dir / "trace.jsonl").exists(),
         }
-        trace.log("run_end", rounds_completed=rounds_completed, spec_locked=spec_locked, artifacts=artifacts)
+        trace.log(
+            "run_end",
+            rounds_completed=rounds_completed,
+            spec_locked=spec_locked,
+            review_approved=review_approved,
+            review_rounds=review_rounds,
+            artifacts=artifacts,
+        )
 
         return CrewResult(
             run_dir=run_dir,
             rounds_completed=rounds_completed,
             spec_locked=spec_locked,
+            review_approved=review_approved,
+            review_rounds_completed=review_rounds,
             transcript=transcript,
             artifacts=artifacts,
         )
 
+    def _run_review_loop(
+        self,
+        run_dir: Path,
+        designer: Harness,
+        all_tools: ToolRegistry,
+        trace: TraceLogger,
+    ) -> tuple[bool, int]:
+        """Bounded reflection loop: automated JS check + Reviewer critique -> Designer fixes."""
+        max_reviews = max(0, self.config.max_review_rounds)
+        if max_reviews == 0:
+            return False, 0
+
+        reviewer_model = self.config.reviewer_model or self.config.pm_model
+        reviewer_tools = _subset_tools(all_tools, {"list_files", "read_file"})
+        reviewer = Harness(
+            model=reviewer_model,
+            system_prompt=REVIEWER_SYSTEM_PROMPT,
+            tools=reviewer_tools,
+            max_steps=self.config.max_steps_per_turn,
+            max_tokens=2048,
+        )
+
+        if self.on_stage is not None:
+            self.on_stage(f"Stage 4/4: QA Review & Reflection (Reviewer <-> Designer, max {max_reviews} rounds)")
+
+        review_notes: list[str] = ["# Dashboard QA Review & Reflection Log", ""]
+        approved = False
+        rounds_done = 0
+
+        for round_num in range(1, max_reviews + 1):
+            rounds_done = round_num
+            js_ok, js_report = validate_html_js(run_dir / "index.html")
+            trace.log("js_check", round=round_num, passed=js_ok, report=js_report[:500])
+
+            review_prompt = (
+                f"QA Review Round {round_num} of {max_reviews}.\n\n"
+                f"Automated `node --check` validation result:\n{js_report}\n\n"
+                f"Read `index.html` and `model.json` (and `spec.md` if needed) using `read_file`. "
+                f"Inspect for JS syntax/runtime errors, broken DOM IDs, broken prediction math, or missing dashboard elements. "
+                f"If `node --check` failed or ANY real bug exists, give a concise numbered fix list. "
+                f"Only if `node --check` passed AND the dashboard is solid, end with `{REVIEW_APPROVED_MARKER}`."
+            )
+            critique = self._run_agent_turn(
+                "Reviewer", reviewer, review_prompt, trace, stage=f"review_r{round_num}"
+            )
+            review_notes.extend([
+                f"## Round {round_num}",
+                f"**Automated JS Check:** {'PASS' if js_ok else 'FAIL'}",
+                f"```\n{js_report}\n```",
+                "",
+                critique.strip(),
+                "",
+            ])
+
+            if js_ok and REVIEW_APPROVED_MARKER in critique:
+                approved = True
+                break
+
+            fix_prompt = (
+                f"The QA Reviewer rejected `index.html` in Round {round_num}.\n\n"
+                f"Automated JS check:\n{js_report}\n\n"
+                f"Reviewer feedback:\n{critique}\n\n"
+                f"Fix EVERY issue in `index.html` right now using `edit_file` or `write_file`. "
+                f"Double-check all braces/parentheses so `node --check` passes cleanly."
+            )
+            self._run_agent_turn(
+                "Designer", designer, fix_prompt, trace, stage=f"design_fix_r{round_num}"
+            )
+
+        # Final deterministic JS check after last fix
+        if not approved:
+            js_ok, js_report = validate_html_js(run_dir / "index.html")
+            trace.log("js_check_final", passed=js_ok, report=js_report[:500])
+            review_notes.extend([
+                "## Final Automated JS Check",
+                f"**Status:** {'PASS' if js_ok else 'FAIL'}",
+                f"```\n{js_report}\n```",
+                "",
+            ])
+
+        (run_dir / "review_notes.md").write_text("\n".join(review_notes), encoding="utf-8")
+        return approved, rounds_done
+
     def run_design_only(self, run_dir: Path) -> CrewResult:
-        """Resume just Stage 3 (Designer -> index.html) on an existing run directory."""
+        """Resume Stage 3 (Designer -> index.html) + Stage 4 (Reviewer reflection) on an existing run directory."""
         run_dir = run_dir.expanduser().resolve()
         if not run_dir.is_dir():
             raise FileNotFoundError(f"Run directory not found: {run_dir}")
@@ -454,11 +616,11 @@ class CrewOrchestrator:
         )
 
         if self.on_stage is not None:
-            self.on_stage("Stage 3/3 (Resumed): Prototyping (Designer -> index.html)")
+            self.on_stage("Stage 3/4 (Resumed): Prototyping (Designer -> index.html)")
 
         designer_prompt = (
             "Read `spec.md`, `analysis.md`, and `model.json` in this workspace, then immediately build a playable, "
-            "single-file `index.html` prototype using `write_file` that runs live predictions in JS "
+            "single-file `index.html` dashboard using `write_file` that renders the real KPIs/charts and runs live predictions in JS "
             "directly from the parameters in `model.json`. "
             "Do NOT ask for confirmation—write `index.html` now."
         )
@@ -471,6 +633,8 @@ class CrewOrchestrator:
             )
             self._run_agent_turn("Designer", designer, nudge, trace, stage="design_retry")
 
+        review_approved, review_rounds = self._run_review_loop(run_dir, designer, all_tools, trace)
+
         artifacts = {
             name: (run_dir / name).exists()
             for name in (
@@ -480,13 +644,21 @@ class CrewOrchestrator:
                 "analysis.md",
                 "model.json",
                 "index.html",
+                "review_notes.md",
                 "trace.jsonl",
             )
         }
-        trace.log("design_resume_end", artifacts=artifacts)
+        trace.log(
+            "design_resume_end",
+            review_approved=review_approved,
+            review_rounds=review_rounds,
+            artifacts=artifacts,
+        )
         return CrewResult(
             run_dir=run_dir,
             rounds_completed=0,
             spec_locked=artifacts["spec.md"],
+            review_approved=review_approved,
+            review_rounds_completed=review_rounds,
             artifacts=artifacts,
         )
