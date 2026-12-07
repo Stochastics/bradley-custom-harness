@@ -292,7 +292,7 @@ class CrewOrchestrator:
             system_prompt=DESIGNER_SYSTEM_PROMPT,
             tools=designer_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=8192,
+            max_tokens=6144,
         )
 
         # Stage 1: Bounded back-and-forth discovery meeting (PM <-> Data Scientist)
@@ -418,5 +418,62 @@ class CrewOrchestrator:
             rounds_completed=rounds_completed,
             spec_locked=spec_locked,
             transcript=transcript,
+            artifacts=artifacts,
+        )
+
+    def run_design_only(self, run_dir: Path) -> CrewResult:
+        """Resume just Stage 3 (Designer -> index.html) on an existing run directory."""
+        run_dir = run_dir.expanduser().resolve()
+        if not run_dir.is_dir():
+            raise FileNotFoundError(f"Run directory not found: {run_dir}")
+
+        trace = TraceLogger(run_dir / "trace.jsonl")
+        trace.log("design_resume_start", run_dir=str(run_dir), designer_model=self.config.designer_model)
+
+        all_tools = create_default_tools(cwd=run_dir)
+        designer_tools = _subset_tools(all_tools, {"list_files", "read_file", "write_file", "edit_file"})
+        designer = Harness(
+            model=self.config.designer_model,
+            system_prompt=DESIGNER_SYSTEM_PROMPT,
+            tools=designer_tools,
+            max_steps=self.config.max_steps_per_turn,
+            max_tokens=6144,
+        )
+
+        if self.on_stage is not None:
+            self.on_stage("Stage 3/3 (Resumed): Prototyping (Designer -> index.html)")
+
+        designer_prompt = (
+            "Read `spec.md`, `analysis.md`, and `model.json` in this workspace, then immediately build a playable, "
+            "single-file `index.html` prototype using `write_file` that runs live predictions in JS "
+            "directly from the parameters in `model.json`. "
+            "Do NOT ask for confirmation—write `index.html` now."
+        )
+        self._run_agent_turn("Designer", designer, designer_prompt, trace, stage="design")
+
+        if not (run_dir / "index.html").exists():
+            nudge = (
+                "`index.html` has not been written yet. "
+                "Do not ask for confirmation—use `write_file` to create `index.html` now."
+            )
+            self._run_agent_turn("Designer", designer, nudge, trace, stage="design_retry")
+
+        artifacts = {
+            name: (run_dir / name).exists()
+            for name in (
+                "data_preview.md",
+                "meeting_transcript.md",
+                "spec.md",
+                "analysis.md",
+                "model.json",
+                "index.html",
+                "trace.jsonl",
+            )
+        }
+        trace.log("design_resume_end", artifacts=artifacts)
+        return CrewResult(
+            run_dir=run_dir,
+            rounds_completed=0,
+            spec_locked=artifacts["spec.md"],
             artifacts=artifacts,
         )

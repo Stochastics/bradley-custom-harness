@@ -28,8 +28,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "csv_path",
+        nargs="?",
         type=Path,
-        help="Path to the input CSV file.",
+        help="Path to the input CSV file (omit if using --resume-design).",
+    )
+    parser.add_argument(
+        "--resume-design",
+        type=Path,
+        help="Resume only Stage 3 (Designer -> index.html) on an existing run folder.",
     )
     parser.add_argument(
         "-m",
@@ -97,9 +103,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    if not args.csv_path.expanduser().exists():
-        print(f"Error: CSV file not found: {args.csv_path}", file=sys.stderr)
-        return 1
+    if args.resume_design is None:
+        if args.csv_path is None:
+            print("Error: provide a csv_path or --resume-design <run_dir>.", file=sys.stderr)
+            return 2
+        if not args.csv_path.expanduser().exists():
+            print(f"Error: CSV file not found: {args.csv_path}", file=sys.stderr)
+            return 1
 
     stream = not args.no_stream
 
@@ -163,7 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        result = orchestrator.run(args.csv_path, out_dir=args.out_dir)
+        if args.resume_design is not None:
+            result = orchestrator.run_design_only(args.resume_design)
+        else:
+            result = orchestrator.run(args.csv_path, out_dir=args.out_dir)
     except KeyboardInterrupt:
         print("\n[interrupted]", file=sys.stderr)
         return 130
