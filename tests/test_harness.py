@@ -58,6 +58,48 @@ class TestHarness(unittest.TestCase):
         self.assertEqual(seen, ["Hel", "lo", "!"])
         self.assertEqual(len(harness.messages), 2)
 
+    @patch("bradley_custom_harness.harness.time.sleep")
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_midstream_timeout_retries_with_non_streaming_fallback(self, mock_completion, mock_sleep) -> None:
+        class MidStreamFallbackError(Exception):
+            pass
+
+        def failing_stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="partial", tool_calls=None))])
+            raise MidStreamFallbackError("The read operation timed out")
+
+        mock_completion.side_effect = [
+            failing_stream(),
+            _make_sync_response("Recovered answer"),
+        ]
+        harness = Harness(model="openrouter/deepseek/deepseek-v3.2", system_prompt="", max_retries=2)
+        seen: list[str] = []
+
+        reply = harness.send("Hi", stream=True, on_delta=seen.append)
+
+        self.assertEqual(reply, "Recovered answer")
+        self.assertEqual(mock_completion.call_count, 2)
+        self.assertTrue(mock_completion.call_args_list[0].kwargs["stream"])
+        self.assertFalse(mock_completion.call_args_list[1].kwargs["stream"])
+        self.assertEqual(mock_completion.call_args_list[0].kwargs["timeout"], 180.0)
+        mock_sleep.assert_called_once()
+
+    @patch("bradley_custom_harness.harness.time.sleep")
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_empty_stream_response_retries_sync(self, mock_completion, mock_sleep) -> None:
+        mock_completion.side_effect = [
+            _make_stream_response([""]),
+            _make_sync_response("Non-empty fallback"),
+        ]
+        harness = Harness(model="openrouter/mistralai/mistral-large-4-0", system_prompt="", max_retries=2)
+
+        reply = harness.send("Review this", stream=True)
+
+        self.assertEqual(reply, "Non-empty fallback")
+        self.assertEqual(mock_completion.call_count, 2)
+        self.assertFalse(mock_completion.call_args_list[1].kwargs["stream"])
+        mock_sleep.assert_called_once()
+
     @patch("bradley_custom_harness.harness.litellm.completion")
     def test_error_rolls_back_user_message(self, mock_completion) -> None:
         mock_completion.side_effect = RuntimeError("network down")

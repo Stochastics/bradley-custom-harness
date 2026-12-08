@@ -30,12 +30,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "csv_path",
         nargs="?",
         type=Path,
-        help="Path to the input CSV file (omit if using --resume-design).",
+        help="Path to the input CSV file (omit if using --resume, --resume-design, or --resume-review).",
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        help="Resume an incomplete run folder from Stage 2 (if analysis/model missing) or Stage 3.",
     )
     parser.add_argument(
         "--resume-design",
         type=Path,
-        help="Resume only Stage 3 (Designer -> index.html) on an existing run folder.",
+        help="Resume only Stage 3 (Designer -> index.html) + Stage 4 on an existing run folder.",
+    )
+    parser.add_argument(
+        "--resume-review",
+        type=Path,
+        help="Run only Stage 4 (QA Reviewer <-> Designer fix loop) on an existing run folder with index.html.",
     )
     parser.add_argument(
         "-m",
@@ -110,9 +120,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    if args.resume_design is None:
+    if args.resume is None and args.resume_design is None and args.resume_review is None:
         if args.csv_path is None:
-            print("Error: provide a csv_path or --resume-design <run_dir>.", file=sys.stderr)
+            print(
+                "Error: provide a csv_path, --resume <run_dir>, --resume-design <run_dir>, or --resume-review <run_dir>.",
+                file=sys.stderr,
+            )
             return 2
         if not args.csv_path.expanduser().exists():
             print(f"Error: CSV file not found: {args.csv_path}", file=sys.stderr)
@@ -182,7 +195,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        if args.resume_design is not None:
+        if args.resume_review is not None:
+            result = orchestrator.run_review_only(args.resume_review)
+        elif args.resume is not None:
+            result = orchestrator.resume(args.resume)
+        elif args.resume_design is not None:
             result = orchestrator.run_design_only(args.resume_design)
         else:
             result = orchestrator.run(args.csv_path, out_dir=args.out_dir)

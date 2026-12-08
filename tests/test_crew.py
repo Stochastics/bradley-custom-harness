@@ -10,7 +10,10 @@ from bradley_custom_harness.crew import (
     SPEC_LOCKED_MARKER,
     CrewConfig,
     CrewOrchestrator,
+    inject_model_json,
     summarize_csv,
+    summarize_model_schema,
+    validate_ds_artifacts,
     validate_html_js,
 )
 from bradley_custom_harness.crew_cli import main as crew_main
@@ -192,6 +195,84 @@ class TestCrew(unittest.TestCase):
             self.assertTrue(ok_good)
             self.assertIn("PASS", report_good)
 
+            fetch_bad = Path(tmp, "fetch_bad.html")
+            fetch_bad.write_text(
+                "<html><body><script>fetch('data.csv').then(r => r.text());</script></body></html>",
+                encoding="utf-8",
+            )
+            ok_fetch, report_fetch = validate_html_js(fetch_bad)
+            self.assertFalse(ok_fetch)
+            self.assertIn("file://", report_fetch)
+
+            placeholder_bad = Path(tmp, "placeholder.html")
+            placeholder_bad.write_text(
+                "<html><body><script>window.MODEL_DATA = __MODEL_JSON__;</script></body></html>",
+                encoding="utf-8",
+            )
+            ok_ph, report_ph = validate_html_js(placeholder_bad)
+            self.assertFalse(ok_ph)
+            self.assertIn("__MODEL_JSON__", report_ph)
+
+    def test_inject_model_json_replaces_placeholder_and_escapes_script_tag(self) -> None:
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "model.json").write_text(
+                json.dumps({"format": "anomaly", "note": "</script><script>alert(1)</script>"}),
+                encoding="utf-8",
+            )
+            (run_dir / "index.html").write_text(
+                "<html><body><script>document.addEventListener('DOMContentLoaded', () => { console.log(window.MODEL_DATA.format); });</script>"
+                "<script>window.MODEL_DATA = __MODEL_JSON__;</script></body></html>",
+                encoding="utf-8",
+            )
+            injected = inject_model_json(run_dir)
+            self.assertTrue(injected)
+            html = (run_dir / "index.html").read_text(encoding="utf-8")
+            self.assertNotIn("__MODEL_JSON__", html)
+            self.assertIn("<\\/script>", html)
+            ok, report = validate_html_js(run_dir / "index.html")
+            self.assertTrue(ok, report)
+
+    def test_validate_ds_artifacts_checks_presence_and_valid_json(self) -> None:
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            self.assertEqual(len(validate_ds_artifacts(run_dir)), 2)
+
+            (run_dir / "analysis.md").write_text("# Findings", encoding="utf-8")
+            (run_dir / "model.json").write_text("{not valid json", encoding="utf-8")
+            problems = validate_ds_artifacts(run_dir)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("invalid JSON", problems[0])
+
+            (run_dir / "model.json").write_text('{"format": "explorer"}', encoding="utf-8")
+            self.assertEqual(validate_ds_artifacts(run_dir), [])
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_stage2_halts_when_ds_fails_to_write_artifacts(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp, "stuck_run")
+            run_dir.mkdir()
+            (run_dir / "data.csv").write_text("x,y\n1,0\n", encoding="utf-8")
+            (run_dir / "spec.md").write_text("# Spec", encoding="utf-8")
+
+            # Initial Stage 2 turn + 2 retry nudges all fail to write files
+            mock_completion.side_effect = [
+                _make_sync_response("Checked packages."),
+                _make_sync_response("Will run soon."),
+                _make_sync_response("Still thinking."),
+            ]
+            config = CrewConfig(
+                pm_model="openai/gpt-4o",
+                ds_model="openai/gpt-4o",
+                designer_model="openai/gpt-4o",
+                stream=False,
+                auto_approve=True,
+            )
+            with self.assertRaises(RuntimeError) as ctx:
+                CrewOrchestrator(config).resume(run_dir)
+            self.assertIn("Stage 2 failed", str(ctx.exception))
+            self.assertFalse((run_dir / "index.html").exists())
+
     @patch("bradley_custom_harness.harness.litellm.completion")
     def test_reflection_loop_fixes_broken_js_and_approves(self, mock_completion) -> None:
         with TemporaryDirectory() as tmp:
@@ -246,6 +327,108 @@ class TestCrew(unittest.TestCase):
             self.assertTrue(result.review_approved)
             self.assertEqual(result.review_rounds_completed, 2)
             self.assertTrue(result.artifacts["review_notes.md"])
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_resume_runs_stage2_when_analysis_missing(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp, "partial_run")
+            run_dir.mkdir()
+            (run_dir / "data.csv").write_text("x,y\n1,0\n2,1\n", encoding="utf-8")
+            (run_dir / "spec.md").write_text("# Spec\nAnalyze x and y.", encoding="utf-8")
+
+            mock_completion.side_effect = [
+                # Stage 2 DS writes analysis.md + model.json
+                _make_sync_response(
+                    "",
+                    tool_calls=[
+                        _write_tool_call("s1", "analysis.md", "# Analysis"),
+                        _write_tool_call("s2", "model.json", "{}"),
+                    ],
+                ),
+                _make_sync_response("Done analysis."),
+                # Stage 3 Designer writes index.html
+                _make_sync_response(
+                    "",
+                    tool_calls=[
+                        _write_tool_call(
+                            "d1",
+                            "index.html",
+                            "<html><body><script>const ok = 1;</script></body></html>",
+                        )
+                    ],
+                ),
+                _make_sync_response("Built index.html."),
+                # Stage 4 Reviewer approves
+                _make_sync_response(f"LGTM.\n{REVIEW_APPROVED_MARKER}"),
+            ]
+
+            config = CrewConfig(
+                pm_model="openai/gpt-4o",
+                ds_model="openai/gpt-4o",
+                designer_model="openai/gpt-4o",
+                max_review_rounds=1,
+                stream=False,
+                auto_approve=True,
+            )
+            result = CrewOrchestrator(config).resume(run_dir)
+
+            self.assertTrue(result.artifacts["analysis.md"])
+            self.assertTrue(result.artifacts["model.json"])
+            self.assertTrue(result.artifacts["index.html"])
+            self.assertTrue(result.review_approved)
+
+    def test_summarize_model_schema_compacts_large_lists(self) -> None:
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp, "model.json")
+            p.write_text(
+                json.dumps({"format": "hybrid", "rows": [{"id": i, "state": "CA"} for i in range(100)]}),
+                encoding="utf-8",
+            )
+            summary = summarize_model_schema(p)
+            self.assertIn('"format": "hybrid"', summary)
+            self.assertIn("+98 more items", summary)
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_run_review_only_fixes_existing_html(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp, "review_run")
+            run_dir.mkdir()
+            (run_dir / "spec.md").write_text("# Spec", encoding="utf-8")
+            (run_dir / "analysis.md").write_text("# Analysis", encoding="utf-8")
+            (run_dir / "model.json").write_text('{"format": "explorer"}', encoding="utf-8")
+            (run_dir / "index.html").write_text(
+                "<html><body><script>const x = 1;</script></body></html>",
+                encoding="utf-8",
+            )
+
+            mock_completion.side_effect = [
+                _make_sync_response("1. Add missing .selected CSS."),
+                _make_sync_response(
+                    "",
+                    tool_calls=[
+                        _write_tool_call(
+                            "f1",
+                            "index.html",
+                            "<html><head><style>.selected{color:blue}</style></head><body><script>const x = 1;</script></body></html>",
+                        )
+                    ],
+                ),
+                _make_sync_response("Fixed CSS."),
+                _make_sync_response(f"All clean.\n{REVIEW_APPROVED_MARKER}"),
+            ]
+
+            config = CrewConfig(
+                pm_model="openai/gpt-4o",
+                ds_model="openai/gpt-4o",
+                designer_model="openai/gpt-4o",
+                reviewer_model="openai/gpt-4o",
+                max_review_rounds=2,
+                stream=False,
+                auto_approve=True,
+            )
+            result = CrewOrchestrator(config).run_review_only(run_dir)
+            self.assertTrue(result.review_approved)
+            self.assertEqual(result.review_rounds_completed, 2)
 
     def test_crew_cli_missing_model_returns_2(self) -> None:
         with patch.dict("os.environ", {}, clear=True):

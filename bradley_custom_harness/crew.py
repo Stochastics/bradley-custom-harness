@@ -54,11 +54,12 @@ During the discovery meeting with the Product Manager:
 - Keep replies concise and backed by real numbers.
 
 During the analysis/build phase (after the spec is locked):
-- Read `spec.md` and run Python on `data.csv` to compute the exact analysis agreed in `spec.md` (multi-dimensional slices/breakouts, k-means clusters, outlier rankings, narrative stats, and/or a trained model if chosen).
-- Note: check which libraries are installed; if scikit-learn/pandas aren't installed, use clean stdlib Python (`csv`, `math`, `statistics`).
-- Save two files in the workspace:
+- Read `spec.md`, write a clean Python script `analyze.py` using `write_file`, and run `python3 analyze.py` via `run_command` to generate BOTH `analysis.md` and `model.json` directly from Python (avoid giant `python3 -c` one-liners and avoid hand-typing large JSON blobs in `write_file`).
+- If pandas/scikit-learn aren't installed, fall back cleanly to stdlib Python (`csv`, `math`, `statistics`, `json`).
+- Keep `model.json` valid, self-contained, and compact (under ~120 KB — store pre-aggregated slices, cluster profiles, and top 50–100 anomaly/sample records rather than dumping thousands of raw rows).
+- Both files MUST exist and be non-empty before you finish:
   1. `analysis.md` — dataset summary, methodology, headline findings, metrics/validation (if modeling or clustering), and honest caveats/data-quality notes.
-  2. `model.json` — self-contained structured JSON payload tailored to the chosen format so the browser frontend has 100% real data with zero backend:
+  2. `model.json` — valid JSON object tailored to the chosen format so the browser frontend has 100% real data with zero backend:
      - `format`: the chosen format (e.g. `"explorer"`, `"clustering"`, `"anomaly"`, `"report"`, `"predictor"`, or `"hybrid"`)
      - `kpis`: 3–5 headline KPIs (`label`, `value`, `subtitle`)
      - `charts` / `slices`: real pre-aggregated data series, multi-dimensional breakouts (so dropdowns/filters actually work in JS!), cluster profiles, top anomaly rows, and/or trained model parameters depending on what `spec.md` calls for
@@ -72,10 +73,14 @@ Requirements:
 - Read `spec.md`, `analysis.md`, and `model.json` first using `read_file`.
 - Design a layout and visual style that fits the chosen product format—do NOT force a generic predictor template if `spec.md` is an explorer, clustering studio, anomaly hunter, or interactive report!
 - Build a modern, clean, single-file `index.html` (responsive CSS, crisp typography, generous whitespace, clear visual hierarchy).
-- You may load Chart.js from `https://cdn.jsdelivr.net/npm/chart.js` to render real interactive charts from `model.json`.
-- Make the interactivity genuinely work using the real data in `model.json` (e.g., breakout/filter dropdowns that dynamically re-render charts & tables, clickable cluster cards, sortable/searchable anomaly tables, interactive report tabs, or live What-If controls if a predictive model was built).
+- **CRITICAL — Works directly over `file://` (NO `fetch`!)**:
+  - NEVER call `fetch('model.json')` or `fetch('data.csv')` — browsers block `fetch()` over `file://` due to CORS.
+  - Instead, include `<script>window.MODEL_DATA = __MODEL_JSON__;</script>` as the VERY LAST tag before `</body>`. The build pipeline automatically replaces `__MODEL_JSON__` with the exact contents of `model.json` (so do NOT paste huge JSON blobs by hand!).
+  - Initialize your app inside `document.addEventListener('DOMContentLoaded', () => { const DATA = window.MODEL_DATA; ... });` so `window.MODEL_DATA` is always defined when rendering starts.
+- Write clean, readable, properly indented multi-line JavaScript (never minify JS onto one giant line).
+- You may load Chart.js from `https://cdn.jsdelivr.net/npm/chart.js` to render real interactive charts from `window.MODEL_DATA`.
+- Make the interactivity genuinely work using the exact keys in `model.json` (e.g., breakout/filter dropdowns that dynamically re-render charts & tables, clickable cluster cards, sortable/searchable anomaly tables, interactive report tabs, or live What-If controls if a predictive model was built).
 - Include a clear **Methodology & Caveats** section populated from `analysis.md` / `model.json`.
-- Keep the code clean, bug-free, and self-contained so it writes cleanly in a single `write_file` call.
 """
 
 REVIEWER_SYSTEM_PROMPT = """\
@@ -83,13 +88,14 @@ You are a ruthless Staff Frontend & Data Engineer acting as the final QA Reviewe
 Your job is to catch real bugs before the user opens the app in a browser.
 
 Check:
-1. **JS Syntax & Runtime Safety**: Look at the automated `node --check` report first—ANY syntax error is an automatic rejection. Also verify every `getElementById(...)` / `querySelector(...)` matches an actual element in the HTML and that Chart.js configs have valid syntax and matching canvas IDs.
-2. **Data & Logic Sanity**: Verify interactive controls (breakout dropdowns, filters, cluster lookups, sortable tables, or model equations) are genuinely wired to the real data in `model.json`—flag dead buttons, broken math, unscaled feature bugs, or hardcoded fake values.
-3. **Visual & Functional Completeness**: Verify `index.html` faithfully delivers the format agreed in `spec.md` and includes real findings/caveats from `analysis.md`.
+1. **JS Syntax, Chart.js & `file://` Safety**: Look at the automated validation report first—ANY syntax error, unreplaced `__MODEL_JSON__`, or `fetch('model.json')` / `fetch('data.csv')` call is an automatic rejection. Verify every `getElementById(...)` / `querySelector(...)` matches an actual element, and check Chart.js v4 options (e.g., use `type: 'logarithmic'` not `'log'`, and reset explicitly to `type: 'linear'` when toggled off).
+2. **Data, Filter & State Wiring**: Compare the code against the `model.json` schema summary! Check for key/value mismatches (e.g., filter chips using decoded labels compared against raw letter codes), Clear/Reset buttons that fail to restore charts to full data, tab switches that forget to hide the other view, search inputs firing handlers for the wrong tab, and malformed/unsorted chart axes.
+3. **CSS States & Visual Sanity**: Verify every class toggled in JS (like `.selected`, `.active`, `.open`) actually has a visible CSS rule! Flag duplicate KPI strips, controls placed on the wrong chart card, or dead buttons.
+4. **Spec Completeness**: Verify `index.html` faithfully delivers the format agreed in `spec.md` and includes real findings/caveats.
 
 Output format:
-- If there are ANY syntax errors, broken IDs, broken logic/math, or missing core sections, do NOT approve. Give a short, concrete numbered list of exact fixes (with line numbers or exact symbols) for the Designer to fix.
-- Only if `node --check` passed AND the app is genuinely bug-free and clean, reply with a 2-sentence sign-off ending with the exact token `APPROVED` on its own line.
+- If there are ANY syntax errors, broken IDs, broken filter/chart/tab logic, missing CSS states, or UX bugs, do NOT approve. Give a crisp, numbered list of exact fixes (with line numbers and exact symbols) for the Designer to fix.
+- Only if the automated check passed AND every interactive control, CSS state, and chart is genuinely bug-free, reply with a 2-sentence sign-off ending with the exact token `APPROVED` on its own line.
 """
 
 
@@ -199,14 +205,113 @@ def _subset_tools(base_tools: ToolRegistry, allowed_names: set[str]) -> ToolRegi
     )
 
 
+MODEL_JSON_PLACEHOLDER = "__MODEL_JSON__"
+
+
+def summarize_model_schema(model_path: Path, max_chars: int = 3500) -> str:
+    """Create a compact structural + sample-value summary of model.json for the QA Reviewer."""
+    if not model_path.exists():
+        return "(model.json not found)"
+    try:
+        data = json.loads(model_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception as exc:
+        return f"(invalid model.json: {exc})"
+
+    def _shrink(obj: Any, depth: int = 0) -> Any:
+        if depth >= 4:
+            if isinstance(obj, dict):
+                return f"<dict keys={list(obj.keys())[:8]}>"
+            if isinstance(obj, list):
+                return f"<list len={len(obj)}>"
+            return obj
+        if isinstance(obj, dict):
+            items = list(obj.items())
+            out: dict[str, Any] = {}
+            for k, v in items[:15]:
+                out[str(k)] = _shrink(v, depth + 1)
+            if len(items) > 15:
+                out["..."] = f"+{len(items) - 15} more keys"
+            return out
+        if isinstance(obj, list):
+            if not obj:
+                return []
+            if all(isinstance(x, (str, int, float, bool, type(None))) for x in obj):
+                if len(obj) <= 10:
+                    return obj
+                return [*obj[:8], f"... (+{len(obj) - 8} more, len={len(obj)})"]
+            sample = [_shrink(x, depth + 1) for x in obj[:2]]
+            if len(obj) > 2:
+                sample.append(f"... (+{len(obj) - 2} more items, len={len(obj)})")
+            return sample
+        if isinstance(obj, str) and len(obj) > 120:
+            return obj[:117] + "..."
+        return obj
+
+    text = json.dumps(_shrink(data), indent=2, ensure_ascii=False)
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n... [schema summary truncated]"
+    return text
+
+
+def validate_ds_artifacts(run_dir: Path) -> list[str]:
+    """Validate that Stage 2 produced a non-empty analysis.md and valid JSON model.json."""
+    problems: list[str] = []
+    analysis_path = run_dir / "analysis.md"
+    if not analysis_path.exists() or not analysis_path.read_text(encoding="utf-8", errors="replace").strip():
+        problems.append("analysis.md is missing or empty")
+
+    model_path = run_dir / "model.json"
+    if not model_path.exists():
+        problems.append("model.json is missing")
+    else:
+        raw = model_path.read_text(encoding="utf-8", errors="replace").strip()
+        if not raw:
+            problems.append("model.json is empty")
+        else:
+            try:
+                parsed = json.loads(raw)
+                if not isinstance(parsed, (dict, list)):
+                    problems.append("model.json root must be a JSON object or array")
+            except json.JSONDecodeError as exc:
+                problems.append(f"model.json is invalid JSON: {exc}")
+    return problems
+
+
+def inject_model_json(run_dir: Path) -> bool:
+    """Replace __MODEL_JSON__ placeholder in index.html with the real compact contents of model.json."""
+    html_path = run_dir / "index.html"
+    model_path = run_dir / "model.json"
+    if not html_path.exists() or not model_path.exists():
+        return False
+
+    html = html_path.read_text(encoding="utf-8", errors="replace")
+    if MODEL_JSON_PLACEHOLDER not in html:
+        return False
+
+    parsed = json.loads(model_path.read_text(encoding="utf-8"))
+    # Escape '</' so a string like '</script>' inside JSON can never close the HTML <script> tag.
+    compact_json = json.dumps(parsed, ensure_ascii=False).replace("</", "<\\/")
+
+    updated = re.sub(
+        r"""(['"])__MODEL_JSON__\1|__MODEL_JSON__""",
+        lambda _: compact_json,
+        html,
+    )
+    html_path.write_text(updated, encoding="utf-8")
+    return True
+
+
 def validate_html_js(html_path: Path) -> tuple[bool, str]:
-    """Deterministically validate index.html existence and inline <script> JS syntax via node --check."""
+    """Deterministically validate index.html existence, file:// safety, and inline <script> JS syntax via node --check."""
     if not html_path.exists():
         return False, "index.html does not exist."
 
     content = html_path.read_text(encoding="utf-8", errors="replace")
     if "<html" not in content.lower():
         return False, "index.html is missing an <html> tag."
+
+    if MODEL_JSON_PLACEHOLDER in content:
+        return False, "index.html still contains an unreplaced __MODEL_JSON__ placeholder."
 
     # Match inline <script> blocks (excluding external <script src="...">)
     scripts = re.findall(
@@ -217,11 +322,21 @@ def validate_html_js(html_path: Path) -> tuple[bool, str]:
     if not scripts:
         return False, "index.html contains no inline <script> block."
 
+    errors: list[str] = []
+    for idx, code in enumerate(scripts, start=1):
+        if re.search(r"""\bfetch\s*\(\s*['"](?:\./)?(?:data\.csv|model\.json)['"]""", code, flags=re.IGNORECASE):
+            errors.append(
+                f"Script block #{idx} calls fetch() on a local file (data.csv or model.json), "
+                "which fails with CORS errors when opened via file://. "
+                "Embed the data using `<script>window.MODEL_DATA = __MODEL_JSON__;</script>` instead."
+            )
+
     node_bin = shutil.which("node")
     if not node_bin:
+        if errors:
+            return False, "\n\n".join(errors)
         return True, f"HTML looks present ({len(scripts)} inline script block(s)); node not found for JS syntax check."
 
-    errors: list[str] = []
     for idx, code in enumerate(scripts, start=1):
         with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
             tf.write(code)
@@ -360,26 +475,26 @@ class CrewOrchestrator:
             system_prompt=PM_SYSTEM_PROMPT,
             tools=pm_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=2048,
+            max_tokens=4096,
         )
         ds = Harness(
             model=self.config.ds_model,
             system_prompt=DS_SYSTEM_PROMPT,
             tools=ds_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=4096,
+            max_tokens=8192,
         )
         designer = Harness(
             model=self.config.designer_model,
             system_prompt=DESIGNER_SYSTEM_PROMPT,
             tools=designer_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=10000,
+            max_tokens=16384,
         )
 
         # Stage 1: Bounded back-and-forth discovery meeting (PM <-> Data Scientist)
         if self.on_stage is not None:
-            self.on_stage(f"Stage 1/3: Discovery Meeting (PM <-> Data Scientist, max {self.config.max_rounds} rounds)")
+            self.on_stage(f"Stage 1/4: Discovery Meeting (PM <-> Data Scientist, max {self.config.max_rounds} rounds)")
 
         transcript: list[dict[str, str]] = []
         spec_locked = False
@@ -449,40 +564,13 @@ class CrewOrchestrator:
         if self.on_stage is not None:
             self.on_stage("Stage 2/4: Analysis & Engine (Data Scientist -> analysis.md + model.json)")
 
-        ds_build_prompt = (
-            "The spec is locked! Read `spec.md`, then immediately run the agreed analysis on `data.csv` "
-            "using Python (`run_command`)—whether that's multi-dimensional slices/breakouts, clustering, anomaly detection, "
-            "an insights report, and/or a predictive model. Write both `analysis.md` (findings, methodology, caveats) and "
-            "`model.json` (self-contained structured JSON payload for the browser frontend) using `write_file` (or Python). "
-            "Do NOT stop to ask 'Shall I proceed?'—execute everything now and finish only after both files exist."
-        )
-        self._run_agent_turn("Data Scientist", ds, ds_build_prompt, trace, stage="modeling")
-
-        missing_ds = [f for f in ("analysis.md", "model.json") if not (run_dir / f).exists()]
-        if missing_ds:
-            nudge = (
-                f"Required output file(s) are still missing: {', '.join(missing_ds)}. "
-                "Do not ask for confirmation—run the modeling script now and write the missing file(s) to the workspace."
-            )
-            self._run_agent_turn("Data Scientist", ds, nudge, trace, stage="modeling_retry")
+        self._run_stage2(run_dir, ds, trace, stage_prefix="modeling")
 
         # Stage 3: Designer prototype + Stage 4: Reviewer reflection loop
         if self.on_stage is not None:
             self.on_stage("Stage 3/4: Prototyping (Designer -> index.html)")
 
-        designer_prompt = (
-            "Read `spec.md`, `analysis.md`, and `model.json` in this workspace, then immediately build a polished, "
-            "single-file `index.html` app using `write_file` tailored to the exact format in `spec.md` and wired to the real data in `model.json`. "
-            "Do NOT ask for confirmation—write `index.html` now."
-        )
-        self._run_agent_turn("Designer", designer, designer_prompt, trace, stage="design")
-
-        if not (run_dir / "index.html").exists():
-            nudge = (
-                "`index.html` has not been written yet. "
-                "Do not ask for confirmation—use `write_file` to create `index.html` now."
-            )
-            self._run_agent_turn("Designer", designer, nudge, trace, stage="design_retry")
+        self._run_stage3(run_dir, designer, trace)
 
         review_approved, review_rounds = self._run_review_loop(run_dir, designer, all_tools, trace)
 
@@ -515,6 +603,76 @@ class CrewOrchestrator:
             artifacts=artifacts,
         )
 
+    def _run_stage2(
+        self,
+        run_dir: Path,
+        ds: Harness,
+        trace: TraceLogger,
+        *,
+        stage_prefix: str = "modeling",
+    ) -> None:
+        """Run Stage 2 (Data Scientist -> analysis.md + model.json) and halt if valid artifacts aren't produced."""
+        ds_build_prompt = (
+            "The spec is locked! Read `spec.md`, write a Python script `analyze.py` using `write_file`, and execute "
+            "`python3 analyze.py` via `run_command` to compute the agreed analysis on `data.csv` and save BOTH "
+            "`analysis.md` (findings, methodology, caveats) and `model.json` (compact, valid JSON payload under ~120 KB "
+            "for the browser frontend). Do NOT stop after checking installed packages or ask 'Shall I proceed?'—"
+            "finish ONLY after both `analysis.md` and valid `model.json` exist on disk."
+        )
+        self._run_agent_turn("Data Scientist", ds, ds_build_prompt, trace, stage=stage_prefix)
+
+        for retry_num in range(1, 3):
+            problems = validate_ds_artifacts(run_dir)
+            if not problems:
+                return
+            trace.log("stage2_validation_failed", retry=retry_num, problems=problems)
+            nudge = (
+                f"Stage 2 is incomplete: {'; '.join(problems)}. "
+                "Do NOT reply with commentary only—immediately use `write_file` and `run_command` right now "
+                "to write `analyze.py` and run `python3 analyze.py` so both `analysis.md` and valid `model.json` exist."
+            )
+            self._run_agent_turn(
+                "Data Scientist", ds, nudge, trace, stage=f"{stage_prefix}_retry_{retry_num}"
+            )
+
+        final_problems = validate_ds_artifacts(run_dir)
+        if final_problems:
+            trace.log("stage2_aborted", problems=final_problems)
+            raise RuntimeError(
+                f"Stage 2 failed to produce valid artifacts in {run_dir}: {'; '.join(final_problems)}. "
+                f"Resume with: --resume {run_dir}"
+            )
+
+    def _run_stage3(
+        self,
+        run_dir: Path,
+        designer: Harness,
+        trace: TraceLogger,
+    ) -> None:
+        """Run Stage 3 (Designer -> index.html) and inject model.json if __MODEL_JSON__ placeholder is used."""
+        designer_prompt = (
+            "Read `spec.md`, `analysis.md`, and `model.json` in this workspace, then immediately build a polished, "
+            "single-file `index.html` app using `write_file` tailored to the exact format in `spec.md` and wired to "
+            "the real data in `model.json`.\n"
+            "IMPORTANT:\n"
+            "- NEVER use `fetch('model.json')` or `fetch('data.csv')` (blocked by browser CORS over `file://`).\n"
+            "- Put `<script>window.MODEL_DATA = __MODEL_JSON__;</script>` right before `</body>`—our pipeline "
+            "automatically replaces `__MODEL_JSON__` with the exact contents of `model.json`.\n"
+            "- Boot the app inside `document.addEventListener('DOMContentLoaded', () => { ... })` using `window.MODEL_DATA`.\n"
+            "- Write clean, readable multi-line JS (never minify onto one line). Do NOT ask for confirmation—write `index.html` now."
+        )
+        self._run_agent_turn("Designer", designer, designer_prompt, trace, stage="design")
+
+        if not (run_dir / "index.html").exists():
+            nudge = (
+                "`index.html` has not been written yet. "
+                "Do not ask for confirmation—use `write_file` to create `index.html` now."
+            )
+            self._run_agent_turn("Designer", designer, nudge, trace, stage="design_retry")
+
+        if inject_model_json(run_dir):
+            trace.log("inject_model_json", stage="design")
+
     def _run_review_loop(
         self,
         run_dir: Path,
@@ -534,28 +692,37 @@ class CrewOrchestrator:
             system_prompt=REVIEWER_SYSTEM_PROMPT,
             tools=reviewer_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=2048,
+            max_tokens=8192,
         )
 
         if self.on_stage is not None:
             self.on_stage(f"Stage 4/4: QA Review & Reflection (Reviewer <-> Designer, max {max_reviews} rounds)")
 
+        model_schema = summarize_model_schema(run_dir / "model.json")
         review_notes: list[str] = ["# Dashboard QA Review & Reflection Log", ""]
         approved = False
         rounds_done = 0
 
         for round_num in range(1, max_reviews + 1):
             rounds_done = round_num
-            js_ok, js_report = validate_html_js(run_dir / "index.html")
+            if inject_model_json(run_dir):
+                trace.log("inject_model_json", stage=f"review_r{round_num}")
+            html_path = run_dir / "index.html"
+            js_ok, js_report = validate_html_js(html_path)
             trace.log("js_check", round=round_num, passed=js_ok, report=js_report[:500])
 
+            line_count = len(html_path.read_text(encoding="utf-8", errors="replace").splitlines()) if html_path.exists() else 0
             review_prompt = (
                 f"QA Review Round {round_num} of {max_reviews}.\n\n"
-                f"Automated `node --check` validation result:\n{js_report}\n\n"
-                f"Read `index.html` and `model.json` (and `spec.md` if needed) using `read_file`. "
-                f"Inspect for JS syntax/runtime errors, broken DOM IDs, broken prediction math, or missing dashboard elements. "
-                f"If `node --check` failed or ANY real bug exists, give a concise numbered fix list. "
-                f"Only if `node --check` passed AND the dashboard is solid, end with `{REVIEW_APPROVED_MARKER}`."
+                f"Automated `node --check` & `file://` validation result:\n{js_report}\n\n"
+                f"Compact `model.json` schema & sample values (do NOT waste turns reading all of `model.json`):\n"
+                f"```json\n{model_schema}\n```\n\n"
+                f"Read `index.html` ({line_count} lines total — note the final `<script>window.MODEL_DATA = ...;</script>` line "
+                f"is the injected JSON payload, so read the HTML/CSS/JS lines before it in 1-2 `read_file` calls; also read `spec.md` if needed).\n"
+                f"Carefully inspect for: JS/Chart.js bugs, missing CSS active/selected states, filter key/value mismatches "
+                f"against the schema above, broken tab switching, broken Clear/Reset, duplicate KPIs, or misplaced controls.\n"
+                f"If validation failed or ANY real bug exists, give a concise numbered fix list with exact line numbers/symbols. "
+                f"Only if validation passed AND the dashboard is genuinely clean, end with `{REVIEW_APPROVED_MARKER}`."
             )
             critique = self._run_agent_turn(
                 "Reviewer", reviewer, review_prompt, trace, stage=f"review_r{round_num}"
@@ -576,9 +743,13 @@ class CrewOrchestrator:
             fix_prompt = (
                 f"The QA Reviewer rejected `index.html` in Round {round_num}.\n\n"
                 f"Automated JS check:\n{js_report}\n\n"
+                f"Compact `model.json` schema:\n```json\n{model_schema}\n```\n\n"
                 f"Reviewer feedback:\n{critique}\n\n"
-                f"Fix EVERY issue in `index.html` right now using `edit_file` or `write_file`. "
-                f"Double-check all braces/parentheses so `node --check` passes cleanly."
+                f"Fix EVERY issue in `index.html` right now using `edit_file` (or `write_file`).\n"
+                f"IMPORTANT:\n"
+                f"- When using `edit_file`, DO NOT touch the injected `<script>window.MODEL_DATA = ...;</script>` line at the bottom.\n"
+                f"- Only if rewriting the entire file via `write_file`, end with `<script>window.MODEL_DATA = __MODEL_JSON__;</script>` before `</body>` (never `fetch()`).\n"
+                f"- Double-check all braces/parentheses so `node --check` passes cleanly."
             )
             self._run_agent_turn(
                 "Designer", designer, fix_prompt, trace, stage=f"design_fix_r{round_num}"
@@ -586,6 +757,8 @@ class CrewOrchestrator:
 
         # Final deterministic JS check after last fix
         if not approved:
+            if inject_model_json(run_dir):
+                trace.log("inject_model_json", stage="final")
             js_ok, js_report = validate_html_js(run_dir / "index.html")
             trace.log("js_check_final", passed=js_ok, report=js_report[:500])
             review_notes.extend([
@@ -598,11 +771,80 @@ class CrewOrchestrator:
         (run_dir / "review_notes.md").write_text("\n".join(review_notes), encoding="utf-8")
         return approved, rounds_done
 
+    def run_review_only(self, run_dir: Path) -> CrewResult:
+        """Run ONLY Stage 4 (QA Reviewer <-> Designer reflection loop) on an existing run directory with index.html."""
+        run_dir = run_dir.expanduser().resolve()
+        if not run_dir.is_dir():
+            raise FileNotFoundError(f"Run directory not found: {run_dir}")
+        if not (run_dir / "index.html").exists():
+            raise FileNotFoundError(f"Cannot review without index.html in {run_dir}")
+
+        problems = validate_ds_artifacts(run_dir)
+        if problems:
+            raise RuntimeError(
+                f"Cannot run Stage 4 — Stage 2 artifacts are missing/invalid in {run_dir}: {'; '.join(problems)}."
+            )
+
+        trace = TraceLogger(run_dir / "trace.jsonl")
+        trace.log(
+            "review_resume_start",
+            run_dir=str(run_dir),
+            reviewer_model=self.config.reviewer_model or self.config.pm_model,
+            designer_model=self.config.designer_model,
+        )
+
+        all_tools = create_default_tools(cwd=run_dir)
+        designer_tools = _subset_tools(all_tools, {"list_files", "read_file", "write_file", "edit_file"})
+        designer = Harness(
+            model=self.config.designer_model,
+            system_prompt=DESIGNER_SYSTEM_PROMPT,
+            tools=designer_tools,
+            max_steps=self.config.max_steps_per_turn,
+            max_tokens=16384,
+        )
+
+        review_approved, review_rounds = self._run_review_loop(run_dir, designer, all_tools, trace)
+
+        artifacts = {
+            name: (run_dir / name).exists()
+            for name in (
+                "data_preview.md",
+                "meeting_transcript.md",
+                "spec.md",
+                "analysis.md",
+                "model.json",
+                "index.html",
+                "review_notes.md",
+                "trace.jsonl",
+            )
+        }
+        trace.log(
+            "review_resume_end",
+            review_approved=review_approved,
+            review_rounds=review_rounds,
+            artifacts=artifacts,
+        )
+        return CrewResult(
+            run_dir=run_dir,
+            rounds_completed=0,
+            spec_locked=artifacts["spec.md"],
+            review_approved=review_approved,
+            review_rounds_completed=review_rounds,
+            artifacts=artifacts,
+        )
+
     def run_design_only(self, run_dir: Path) -> CrewResult:
         """Resume Stage 3 (Designer -> index.html) + Stage 4 (Reviewer reflection) on an existing run directory."""
         run_dir = run_dir.expanduser().resolve()
         if not run_dir.is_dir():
             raise FileNotFoundError(f"Run directory not found: {run_dir}")
+
+        problems = validate_ds_artifacts(run_dir)
+        if problems:
+            raise RuntimeError(
+                f"Cannot run Stage 3 — Stage 2 artifacts are missing/invalid in {run_dir}: {'; '.join(problems)}. "
+                f"Run with --resume {run_dir} instead."
+            )
 
         trace = TraceLogger(run_dir / "trace.jsonl")
         trace.log("design_resume_start", run_dir=str(run_dir), designer_model=self.config.designer_model)
@@ -614,25 +856,13 @@ class CrewOrchestrator:
             system_prompt=DESIGNER_SYSTEM_PROMPT,
             tools=designer_tools,
             max_steps=self.config.max_steps_per_turn,
-            max_tokens=10000,
+            max_tokens=16384,
         )
 
         if self.on_stage is not None:
             self.on_stage("Stage 3/4 (Resumed): Prototyping (Designer -> index.html)")
 
-        designer_prompt = (
-            "Read `spec.md`, `analysis.md`, and `model.json` in this workspace, then immediately build a polished, "
-            "single-file `index.html` app using `write_file` tailored to the exact format in `spec.md` and wired to the real data in `model.json`. "
-            "Do NOT ask for confirmation—write `index.html` now."
-        )
-        self._run_agent_turn("Designer", designer, designer_prompt, trace, stage="design")
-
-        if not (run_dir / "index.html").exists():
-            nudge = (
-                "`index.html` has not been written yet. "
-                "Do not ask for confirmation—use `write_file` to create `index.html` now."
-            )
-            self._run_agent_turn("Designer", designer, nudge, trace, stage="design_retry")
+        self._run_stage3(run_dir, designer, trace)
 
         review_approved, review_rounds = self._run_review_loop(run_dir, designer, all_tools, trace)
 
@@ -663,3 +893,31 @@ class CrewOrchestrator:
             review_rounds_completed=review_rounds,
             artifacts=artifacts,
         )
+
+    def resume(self, run_dir: Path) -> CrewResult:
+        """Resume an incomplete run from Stage 2 (if analysis/model missing/invalid) or Stage 3 (Designer + Reviewer)."""
+        run_dir = run_dir.expanduser().resolve()
+        if not run_dir.is_dir():
+            raise FileNotFoundError(f"Run directory not found: {run_dir}")
+        if not (run_dir / "spec.md").exists():
+            raise FileNotFoundError(f"Cannot resume without spec.md in {run_dir}")
+
+        if validate_ds_artifacts(run_dir):
+            trace = TraceLogger(run_dir / "trace.jsonl")
+            trace.log("resume_stage2_start", run_dir=str(run_dir), ds_model=self.config.ds_model)
+
+            all_tools = create_default_tools(cwd=run_dir)
+            ds = Harness(
+                model=self.config.ds_model,
+                system_prompt=DS_SYSTEM_PROMPT,
+                tools=all_tools,
+                max_steps=self.config.max_steps_per_turn,
+                max_tokens=8192,
+            )
+
+            if self.on_stage is not None:
+                self.on_stage("Stage 2/4 (Resumed): Analysis & Engine (Data Scientist -> analysis.md + model.json)")
+
+            self._run_stage2(run_dir, ds, trace, stage_prefix="modeling_resumed")
+
+        return self.run_design_only(run_dir)

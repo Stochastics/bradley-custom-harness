@@ -144,7 +144,7 @@ def create_default_tools(cwd: str | Path | None = None) -> ToolRegistry:
         target.write_text(updated, encoding="utf-8")
         return f"Updated {path}"
 
-    def run_command(command: str, timeout: int = 30) -> str:
+    def run_command(command: str, timeout: int = 60) -> str:
         try:
             proc = subprocess.run(
                 command,
@@ -236,7 +236,7 @@ def create_default_tools(cwd: str | Path | None = None) -> ToolRegistry:
                     "type": "object",
                     "properties": {
                         "command": {"type": "string", "description": "Shell command to run."},
-                        "timeout": {"type": "integer", "description": "Timeout in seconds (default 30)."},
+                        "timeout": {"type": "integer", "description": "Timeout in seconds (default 60)."},
                     },
                     "required": ["command"],
                 },

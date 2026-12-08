@@ -1,6 +1,8 @@
 from collections.abc import Callable
 import json
 import os
+import sys
+import time
 from typing import Any
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -8,6 +10,39 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 import litellm
 
 from bradley_custom_harness.tools import ToolRegistry
+
+_TRANSIENT_ERROR_NAMES = {
+    "Timeout",
+    "APITimeoutError",
+    "MidStreamFallbackError",
+    "APIConnectionError",
+    "RateLimitError",
+    "ServiceUnavailableError",
+    "InternalServerError",
+    "BadGatewayError",
+    "ReadTimeout",
+}
+
+_TRANSIENT_ERROR_SUBSTRINGS = (
+    "please try again",
+    "upstream error",
+    "overloaded",
+    "temporarily unavailable",
+    "performance limit",
+    "timed out",
+)
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    for cls in type(exc).__mro__:
+        if cls.__name__ in _TRANSIENT_ERROR_NAMES:
+            return True
+    msg = str(exc).lower()
+    if any(cls.__name__ == "APIError" for cls in type(exc).__mro__) and any(
+        sub in msg for sub in _TRANSIENT_ERROR_SUBSTRINGS
+    ):
+        return True
+    return False
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a helpful, concise CLI coding assistant running in the user's terminal. "
@@ -26,12 +61,16 @@ class Harness:
         tools: ToolRegistry | None = None,
         max_steps: int = 12,
         max_tokens: int | None = None,
+        timeout: float = 180.0,
+        max_retries: int = 4,
     ) -> None:
         self.model = model
         self.system_prompt = system_prompt
         self.tools = tools
         self.max_steps = max_steps
         self.max_tokens = max_tokens
+        self.timeout = timeout
+        self.max_retries = max_retries
         self.messages: list[dict[str, Any]] = []
         self.reset()
 
@@ -58,10 +97,10 @@ class Harness:
         final_reply = ""
         try:
             for _ in range(self.max_steps):
-                if stream:
-                    assistant_msg = self._complete_stream(on_delta=on_delta)
-                else:
-                    assistant_msg = self._complete_sync()
+                assistant_msg = self._complete_with_retry(
+                    stream=stream,
+                    on_delta=on_delta,
+                )
 
                 tool_calls = assistant_msg.get("tool_calls") or []
                 if not tool_calls and not (assistant_msg.get("content") or "").strip():
@@ -82,7 +121,10 @@ class Harness:
                         if not isinstance(parsed_args, dict):
                             raise ValueError("Tool arguments must be a JSON object.")
                     except Exception as exc:
-                        result = f"Error: invalid JSON arguments for '{name}': {exc}"
+                        result = (
+                            f"Error: invalid JSON arguments for '{name}': {exc}. "
+                            "(If truncated by max_tokens, keep the call smaller or split into smaller edits.)"
+                        )
                         if on_tool_result is not None:
                             on_tool_result(name, result)
                         self.messages.append(
@@ -132,6 +174,7 @@ class Harness:
             "model": self.model,
             "messages": self.messages,
             "stream": stream,
+            "timeout": self.timeout,
         }
         if self.max_tokens is not None:
             kwargs["max_tokens"] = self.max_tokens
@@ -140,6 +183,51 @@ class Harness:
             if schemas:
                 kwargs["tools"] = schemas
         return kwargs
+
+    def _complete_with_retry(
+        self,
+        *,
+        stream: bool,
+        on_delta: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        use_stream = stream
+        attempts = max(1, self.max_retries + 1)
+        for attempt in range(attempts):
+            try:
+                if use_stream:
+                    msg = self._complete_stream(on_delta=on_delta)
+                else:
+                    msg = self._complete_sync()
+                    if stream and on_delta is not None and msg.get("content"):
+                        on_delta(msg["content"])
+
+                has_content = bool((msg.get("content") or "").strip())
+                has_tools = bool(msg.get("tool_calls"))
+                if not has_content and not has_tools and attempt < attempts - 1:
+                    use_stream = False
+                    delay = min(2.0 ** (attempt + 1), 8.0)
+                    sys.stderr.write(
+                        f"\n[retry {attempt + 1}/{self.max_retries}] Empty provider response — "
+                        f"retrying in {delay:.0f}s (stream=False)...\n"
+                    )
+                    sys.stderr.flush()
+                    time.sleep(delay)
+                    continue
+                return msg
+            except Exception as exc:
+                if attempt >= attempts - 1 or not _is_retryable_error(exc):
+                    raise
+                delay = min(2.0 ** (attempt + 1), 16.0)
+                if use_stream:
+                    # Fall back to non-streaming on retry to avoid mid-stream read timeouts.
+                    use_stream = False
+                sys.stderr.write(
+                    f"\n[retry {attempt + 1}/{self.max_retries}] {type(exc).__name__} — "
+                    f"retrying in {delay:.0f}s (stream={use_stream})...\n"
+                )
+                sys.stderr.flush()
+                time.sleep(delay)
+        raise RuntimeError("Unreachable retry loop exit")
 
     def _complete_sync(self) -> dict[str, Any]:
         response = litellm.completion(**self._completion_kwargs(stream=False))
@@ -174,7 +262,10 @@ class Harness:
 
         response = litellm.completion(**self._completion_kwargs(stream=True))
         for chunk in response:
-            delta = chunk.choices[0].delta
+            choices = getattr(chunk, "choices", None)
+            if not choices:
+                continue
+            delta = choices[0].delta
 
             text = getattr(delta, "content", None)
             if text:
