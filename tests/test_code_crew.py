@@ -6,7 +6,16 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from bradley_custom_harness.code_cli import ThinkingSpinner, main as code_main
+from bradley_custom_harness.code_cli import (
+    MODEL_PRESETS,
+    ThinkingSpinner,
+    _clip,
+    _filter_slash_commands,
+    _load_user_config,
+    _save_user_config,
+    main as code_main,
+    select_model_interactive,
+)
 from bradley_custom_harness.code_crew import (
     APPROVED_MARKER,
     CodeCrewConfig,
@@ -159,6 +168,47 @@ class TestCodeCrew(unittest.TestCase):
             self.assertTrue(result.security_approved)
             self.assertEqual(result.rounds_completed, 2)
             self.assertIn("return int(expr)", (root / "calc.py").read_text(encoding="utf-8"))
+
+    def test_user_config_save_and_load_roundtrip(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg.json"
+            self.assertEqual(_load_user_config(cfg), {})
+            _save_user_config({"coder_model": "openrouter/google/gemini-2.5-flash"}, cfg)
+            _save_user_config({"security_model": "openrouter/deepseek/deepseek-v3.2"}, cfg)
+            loaded = _load_user_config(cfg)
+            self.assertEqual(loaded["coder_model"], "openrouter/google/gemini-2.5-flash")
+            self.assertEqual(loaded["security_model"], "openrouter/deepseek/deepseek-v3.2")
+
+    def test_slash_command_early_preview_filtering(self) -> None:
+        all_cmds = _filter_slash_commands("/")
+        self.assertGreaterEqual(len(all_cmds), 6)
+        self.assertEqual(all_cmds[0][0], "/model")
+
+        # Backslash also triggers early preview
+        bs_cmds = _filter_slash_commands("\\m")
+        self.assertEqual([c[0] for c in bs_cmds], ["/model"])
+
+        # Space hides dropdown so arguments can be typed freely
+        self.assertEqual(_filter_slash_commands("/crew build "), [])
+        self.assertEqual(_filter_slash_commands("hello"), [])
+        self.assertEqual(_clip("abcdef", 4), "abc…")
+
+    def test_select_model_interactive_fallback_number_and_custom(self) -> None:
+        import io
+
+        buf = io.StringIO()
+        with patch("builtins.input", return_value="2"):
+            picked = select_model_interactive(MODEL_PRESETS[0][0], stream=buf)
+        self.assertEqual(picked, MODEL_PRESETS[1][0])
+
+        custom_idx = str(len(MODEL_PRESETS) + 1)
+        with patch("builtins.input", side_effect=[custom_idx, "openrouter/qwen/qwen3-coder"]):
+            picked_custom = select_model_interactive(MODEL_PRESETS[0][0], stream=buf)
+        self.assertEqual(picked_custom, "openrouter/qwen/qwen3-coder")
+
+        with patch("builtins.input", return_value=""):
+            cancelled = select_model_interactive(MODEL_PRESETS[0][0], stream=buf)
+        self.assertIsNone(cancelled)
 
     def test_thinking_spinner_renders_and_clears_on_tty(self) -> None:
         import io
