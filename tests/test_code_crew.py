@@ -12,9 +12,11 @@ from bradley_custom_harness.code_crew import (
     CodeCrewConfig,
     CodeCrewOrchestrator,
     capture_changes,
+    create_subagent_tool,
     run_test_gate,
 )
-from bradley_custom_harness.tools import create_default_tools, preview_tool_diff
+from bradley_custom_harness.harness import Harness
+from bradley_custom_harness.tools import ToolRegistry, create_default_tools, preview_tool_diff
 
 
 def _make_sync_response(text: str, tool_calls=None) -> SimpleNamespace:
@@ -174,6 +176,61 @@ class TestCodeCrew(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("[Security]", out)
         self.assertTrue(out.endswith("\r\033[2K"))
+
+    @patch("bradley_custom_harness.harness.litellm.completion")
+    def test_spawn_subagent_runs_isolated_readonly_child(self, mock_completion) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "secret.py").write_text("TOKEN = 'abc'\n", encoding="utf-8")
+
+            observed_child_tools: list[list[str]] = []
+
+            def fake_completion(**kwargs):
+                tool_names = [t["function"]["name"] for t in kwargs.get("tools", [])]
+                if "spawn_subagent" not in tool_names:
+                    observed_child_tools.append(tool_names)
+                return next(responses)
+
+            responses = iter(
+                [
+                    # Parent asks subagent to research secret.py
+                    _make_sync_response(
+                        "",
+                        tool_calls=[
+                            _tool_call(
+                                "p1",
+                                "spawn_subagent",
+                                {"role": "researcher", "task": "Inspect secret.py"},
+                            )
+                        ],
+                    ),
+                    # Child calls read_file
+                    _make_sync_response(
+                        "",
+                        tool_calls=[_tool_call("ch1", "read_file", {"path": "secret.py"})],
+                    ),
+                    # Child returns concise summary
+                    _make_sync_response("secret.py defines TOKEN on line 1."),
+                    # Parent answers user using subagent summary
+                    _make_sync_response("Found it: TOKEN is in secret.py:1."),
+                ]
+            )
+            mock_completion.side_effect = fake_completion
+
+            base = create_default_tools(cwd=root, strict_workspace=True)
+            parent_tools = ToolRegistry(
+                [*base.list_tools(), create_subagent_tool(root, lambda: "openai/gpt-4o")]
+            )
+            parent = Harness(model="openai/gpt-4o", system_prompt="", tools=parent_tools)
+
+            reply = parent.send("Where is TOKEN?", stream=False)
+
+            self.assertIn("secret.py:1", reply)
+            self.assertTrue(observed_child_tools)
+            child_tool_set = set(observed_child_tools[0])
+            self.assertEqual(child_tool_set, {"list_files", "glob_files", "grep_files", "read_file"})
+            self.assertNotIn("spawn_subagent", child_tool_set)
+            self.assertNotIn("write_file", child_tool_set)
 
     @patch("bradley_custom_harness.harness.litellm.completion")
     def test_code_cli_review_flag(self, mock_completion) -> None:

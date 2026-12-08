@@ -17,12 +17,13 @@ from bradley_custom_harness.code_crew import (
     CodeCrewConfig,
     CodeCrewOrchestrator,
     capture_changes,
+    create_subagent_tool,
     get_git_info,
     run_test_gate,
     snapshot_workspace,
 )
 from bradley_custom_harness.harness import Harness
-from bradley_custom_harness.tools import create_default_tools, preview_tool_diff
+from bradley_custom_harness.tools import ToolRegistry, create_default_tools, preview_tool_diff
 
 DEFAULT_CODE_MODEL = "openrouter/openai/gpt-5-mini"
 
@@ -100,6 +101,16 @@ _ROLE_VERBS: dict[str, tuple[str, ...]] = {
         "Checking under the couch for secrets...",
         "Testing path traversal shields...",
         "Hunting crash gremlins...",
+    ),
+    "Researcher": (
+        "Spelunking through 47 files...",
+        "Playing detective with grep...",
+        "Connecting red yarn on the corkboard...",
+        "Falling down a codebase rabbit hole...",
+        "Reading files with a magnifying glass...",
+        "Rummaging through folders...",
+        "Stalking function definitions...",
+        "Summarizing the chaos...",
     ),
 }
 
@@ -265,6 +276,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--coder-model", help="Override model for the Coder agent.")
     parser.add_argument("--reviewer-model", help="Override model for the Code Reviewer agent.")
     parser.add_argument("--security-model", help="Override model for the Security & Bugs agent.")
+    parser.add_argument("--subagent-model", help="Override model for dynamically spawned subagents.")
     parser.add_argument(
         "--test-cmd",
         default="",
@@ -344,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     coder_model = args.coder_model or base_model
     reviewer_model = args.reviewer_model or coder_model
     security_model = args.security_model or reviewer_model
+    subagent_model = args.subagent_model or coder_model
     stream = not args.no_stream
     session_state = {"auto_approve": args.yes, "test_cmd": args.test_cmd}
     spinner = ThinkingSpinner(stream=sys.stderr)
@@ -414,11 +427,42 @@ def main(argv: list[str] | None = None) -> int:
             return True
         return answer in {"y", "yes"}
 
+    def on_subagent_start(role: str, model: str, task: str) -> None:
+        spinner.stop()
+        short = task if len(task) <= 90 else task[:87] + "..."
+        sys.stderr.write(f"\n{_c(f'↳ [{role} | {model}]', '1;34', stream=sys.stderr)} {short}\n")
+        sys.stderr.flush()
+
+    def on_subagent_end(role: str, reply: str) -> None:
+        spinner.stop()
+        sys.stderr.write(f"{_c(f'↵ [{role} done — {len(reply)} chars]', '34', stream=sys.stderr)}\n")
+        sys.stderr.flush()
+
+    def build_coder_tools() -> ToolRegistry:
+        base = create_default_tools(cwd=cwd, strict_workspace=True)
+        return ToolRegistry(
+            [
+                *base.list_tools(),
+                create_subagent_tool(
+                    cwd,
+                    lambda: subagent_model,
+                    strict_workspace=True,
+                    on_subagent_start=on_subagent_start,
+                    on_subagent_end=on_subagent_end,
+                    on_tool_call=on_tool_call,
+                    on_tool_result=on_tool_result,
+                    on_wait_start=lambda role: spinner.start(role),
+                    on_wait_end=lambda _role: spinner.stop(),
+                ),
+            ]
+        )
+
     def make_orchestrator() -> CodeCrewOrchestrator:
         config = CodeCrewConfig(
             coder_model=coder_model,
             reviewer_model=reviewer_model,
             security_model=security_model,
+            subagent_model=subagent_model,
             test_cmd=session_state["test_cmd"],
             max_review_rounds=args.review_rounds,
             stream=stream,
@@ -468,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.task is not None:
         try:
             if args.solo:
-                tools = create_default_tools(cwd=cwd, strict_workspace=True)
+                tools = build_coder_tools()
                 solo = Harness(
                     model=coder_model,
                     system_prompt=CODER_SYSTEM_PROMPT,
@@ -499,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     # Mode 3: Interactive REPL (like `agy` / Claude Code)
-    tools = create_default_tools(cwd=cwd, strict_workspace=True)
+    tools = build_coder_tools()
     harness = Harness(
         model=coder_model,
         system_prompt=f"{CODER_SYSTEM_PROMPT}\n\nInitial workspace snapshot:\n{snapshot_workspace(cwd)}",
@@ -558,6 +602,7 @@ def main(argv: list[str] | None = None) -> int:
                 coder_model = new_model
                 reviewer_model = new_model
                 security_model = new_model
+                subagent_model = new_model
                 harness.model = new_model
                 print(f"Switched all roles to: {new_model}")
             continue

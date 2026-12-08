@@ -7,19 +7,26 @@ import subprocess
 from typing import Any
 
 from bradley_custom_harness.harness import Harness
-from bradley_custom_harness.tools import ToolRegistry, create_default_tools
+from bradley_custom_harness.tools import Tool, ToolRegistry, create_default_tools
 
 APPROVED_MARKER = "APPROVED"
 
 CODER_SYSTEM_PROMPT = """\
 You are a sharp, pragmatic Senior Software Engineer working directly inside the user's project directory.
-You have workspace-sandboxed tools (`list_files`, `glob_files`, `grep_files`, `read_file`, `write_file`, `edit_file`, `run_command`).
+You have workspace-sandboxed tools (`list_files`, `glob_files`, `grep_files`, `read_file`, `write_file`, `edit_file`, `run_command`, `spawn_subagent`).
 
 Rules:
 - Inspect before editing: use `glob_files`, `grep_files`, and `read_file` to understand existing conventions and code.
+- Use `spawn_subagent` when you want a fresh, isolated read-only helper (`researcher`, `reviewer`, or `security`) to dig through many files or give an independent audit without cluttering your context. Do NOT spawn a subagent for a quick 1-file read.
 - Keep edits surgical, clean, and well-scoped using `edit_file` when modifying existing files.
 - Add or update unit tests when implementing behavior changes or bug fixes, and run tests via `run_command` to verify.
 - Never fabricate tool outputs or skip fixing real errors. Keep final replies concise and concrete.
+"""
+
+RESEARCHER_SYSTEM_PROMPT = """\
+You are a focused Codebase Researcher subagent running with strictly read-only tools (`list_files`, `glob_files`, `grep_files`, `read_file`).
+Your job is to do the noisy searching and file reading so the parent Coder doesn't have to, then return a crisp, high-signal summary with exact file paths, line numbers, and symbol names.
+Keep your final response concise and directly answer the delegated question.
 """
 
 CODE_REVIEWER_SYSTEM_PROMPT = """\
@@ -55,6 +62,7 @@ class CodeCrewConfig:
     coder_model: str
     reviewer_model: str | None = None
     security_model: str | None = None
+    subagent_model: str | None = None
     test_cmd: str = ""
     max_review_rounds: int = 2
     max_steps_per_turn: int = 16
@@ -79,6 +87,87 @@ class CodeCrewResult:
 def _subset_tools(base_tools: ToolRegistry, allowed_names: set[str]) -> ToolRegistry:
     return ToolRegistry(
         [tool for tool in base_tools.list_tools() if tool.name in allowed_names]
+    )
+
+
+_SUBAGENT_ROLES: dict[str, tuple[str, str]] = {
+    "researcher": ("Researcher", RESEARCHER_SYSTEM_PROMPT),
+    "reviewer": ("Reviewer", CODE_REVIEWER_SYSTEM_PROMPT),
+    "security": ("Security", SECURITY_SYSTEM_PROMPT),
+}
+
+
+def create_subagent_tool(
+    cwd: Path,
+    model_getter: Callable[[], str],
+    *,
+    strict_workspace: bool = True,
+    max_steps: int = 8,
+    on_subagent_start: Callable[[str, str, str], None] | None = None,
+    on_subagent_end: Callable[[str, str], None] | None = None,
+    on_tool_call: Callable[[str, str, dict[str, Any]], None] | None = None,
+    on_tool_result: Callable[[str, str, str], None] | None = None,
+    on_wait_start: Callable[[str], None] | None = None,
+    on_wait_end: Callable[[str], None] | None = None,
+) -> Tool:
+    """Create a read-only `spawn_subagent` tool that isolates noisy exploration in a fresh Harness."""
+    root = cwd.expanduser().resolve()
+
+    def spawn_subagent(role: str, task: str) -> str:
+        role_key = (role or "researcher").strip().lower()
+        role_label, sys_prompt = _SUBAGENT_ROLES.get(role_key, _SUBAGENT_ROLES["researcher"])
+        model = model_getter()
+        # Harness guardrail: child gets ONLY read-only tools and NO spawn_subagent (prevents recursion).
+        base_tools = create_default_tools(cwd=root, strict_workspace=strict_workspace)
+        ro_tools = _subset_tools(base_tools, {"list_files", "glob_files", "grep_files", "read_file"})
+
+        child = Harness(
+            model=model,
+            system_prompt=sys_prompt,
+            tools=ro_tools,
+            max_steps=max_steps,
+            max_tokens=4096,
+        )
+        display_role = f"Subagent:{role_label}"
+        if on_subagent_start is not None:
+            on_subagent_start(display_role, model, task)
+
+        reply = child.send(
+            task,
+            stream=False,
+            on_tool_call=(lambda n, a: on_tool_call(display_role, n, a)) if on_tool_call else None,
+            on_tool_result=(lambda n, r: on_tool_result(display_role, n, r)) if on_tool_result else None,
+            on_wait_start=(lambda: on_wait_start(role_label)) if on_wait_start else None,
+            on_wait_end=(lambda: on_wait_end(role_label)) if on_wait_end else None,
+        )
+        if on_subagent_end is not None:
+            on_subagent_end(display_role, reply)
+        return f"[{display_role} summary]\n{reply}"
+
+    return Tool(
+        name="spawn_subagent",
+        description=(
+            "Spawn an isolated, read-only subagent with a fresh context window to explore many files, "
+            "trace a subsystem, or run a focused code/security audit, returning only a concise summary. "
+            "Skip for quick 1-file lookups."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "role": {
+                    "type": "string",
+                    "enum": ["researcher", "reviewer", "security"],
+                    "description": "Subagent persona: researcher (explore codebase), reviewer (code audit), or security (vulns/bugs).",
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Self-contained question or audit instructions for the subagent, including what to return.",
+                },
+            },
+            "required": ["role", "task"],
+        },
+        handler=spawn_subagent,
+        requires_confirmation=False,
     )
 
 
@@ -260,10 +349,26 @@ class CodeCrewOrchestrator:
         all_tools = create_default_tools(cwd=self.cwd, strict_workspace=self.config.strict_workspace)
         ro_tools = _subset_tools(all_tools, {"list_files", "glob_files", "grep_files", "read_file"})
 
+        sub_model = self.config.subagent_model or self.config.coder_model
+        coder_tools = ToolRegistry(
+            [
+                *all_tools.list_tools(),
+                create_subagent_tool(
+                    self.cwd,
+                    lambda: sub_model,
+                    strict_workspace=self.config.strict_workspace,
+                    on_tool_call=self.on_tool_call,
+                    on_tool_result=self.on_tool_result,
+                    on_wait_start=self.on_wait_start,
+                    on_wait_end=self.on_wait_end,
+                ),
+            ]
+        )
+
         coder = Harness(
             model=self.config.coder_model,
             system_prompt=CODER_SYSTEM_PROMPT,
-            tools=all_tools,
+            tools=coder_tools,
             max_steps=self.config.max_steps_per_turn,
             max_tokens=12288,
         )
