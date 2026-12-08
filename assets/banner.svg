@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420">
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060A14"/>
+      <stop offset="55%" stop-color="#0C1426"/>
+      <stop offset="100%" stop-color="#09111F"/>
+    </linearGradient>
+
+    <!-- Glow Gradients -->
+    <radialGradient id="glow-core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#14B8A6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#060A14" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glow-left" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#060A14" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="core-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+
+    <linearGradient id="ring-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+
+    <linearGradient id="card-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#131F38" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#0B1325" stop-opacity="0.95"/>
+    </linearGradient>
+
+    <linearGradient id="title-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="65%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#5EEAD4"/>
+    </linearGradient>
+
+    <!-- Blueprint Grid Pattern -->
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="0.7" stroke-opacity="0.55"/>
+    </pattern>
+
+    <!-- Soft Drop Shadow -->
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- Base Canvas -->
+  <rect width="1280" height="420" rx="18" fill="url(#bg)"/>
+  <rect width="1280" height="420" rx="18" fill="url(#grid)"/>
+
+  <!-- Ambient Glows -->
+  <ellipse cx="920" cy="210" rx="310" ry="210" fill="url(#glow-core)"/>
+  <ellipse cx="220" cy="180" rx="260" ry="180" fill="url(#glow-left)"/>
+
+  <!-- Crisp Outer Border -->
+  <rect x="1" y="1" width="1278" height="418" rx="17" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- ==================== LEFT SIDE: TITLE & COMMAND PILLS ==================== -->
+  <g transform="translate(56, 70)">
+    <!-- Kicker Badge -->
+    <rect x="0" y="0" width="292" height="28" rx="14" fill="#0F2937" stroke="#14B8A6" stroke-opacity="0.6" stroke-width="1.2"/>
+    <circle cx="16" cy="14" r="4.5" fill="#2DD4BF"/>
+    <text x="29" y="18.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#5EEAD4">MODEL-AGNOSTIC AGENT HARNESS</text>
+
+    <!-- Main Title -->
+    <text x="0" y="92" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif" font-size="44" font-weight="800" letter-spacing="-1.0" fill="url(#title-grad)">Bradley Custom</text>
+    <text x="0" y="140" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif" font-size="44" font-weight="800" letter-spacing="-1.0" fill="url(#title-grad)">Agent Harness</text>
+
+    <!-- Subtitle -->
+    <text x="0" y="176" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif" font-size="16" fill="#94A3B8">Deterministic control loops, sandboxed tools, and multi-agent</text>
+    <text x="0" y="199" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif" font-size="16" fill="#94A3B8">reflection crews wrapped cleanly around any LiteLLM model.</text>
+
+    <!-- 3 CLI Pills -->
+    <g transform="translate(0, 228)">
+      <!-- bradley-code -->
+      <rect x="0" y="0" width="166" height="44" rx="10" fill="#111C33" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.4"/>
+      <text x="14" y="19" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#38BDF8">$ bradley-code</text>
+      <text x="14" y="34" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Coding REPL + Crew</text>
+
+      <!-- bch-crew -->
+      <rect x="180" y="0" width="150" height="44" rx="10" fill="#111C33" stroke="#2DD4BF" stroke-opacity="0.65" stroke-width="1.4"/>
+      <text x="194" y="19" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#2DD4BF">$ bch-crew</text>
+      <text x="194" y="34" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">CSV → Web Product</text>
+
+      <!-- bch -->
+      <rect x="344" y="0" width="122" height="44" rx="10" fill="#111C33" stroke="#A78BFA" stroke-opacity="0.65" stroke-width="1.4"/>
+      <text x="358" y="19" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#C4B5FD">$ bch</text>
+      <text x="358" y="34" font-family="-apple-system, sans-serif" font-size="10.5" fill="#94A3B8">Minimal REPL</text>
+    </g>
+  </g>
+
+  <!-- ==================== RIGHT SIDE: HARNESS + 4 AGENT NODES ==================== -->
+  <!-- Connecting Luminous Flow Paths -->
+  <g fill="none" stroke-width="2" stroke-linecap="round">
+    <!-- Center (920, 210) to Top-Left Card (710, 96) -->
+    <path d="M 852 178 C 808 156, 780 112, 742 104" stroke="#38BDF8" stroke-opacity="0.7"/>
+    <circle cx="792" cy="134" r="3.5" fill="#38BDF8"/>
+
+    <!-- Center (920, 210) to Bottom-Left Card (710, 322) -->
+    <path d="M 852 242 C 808 264, 780 308, 742 316" stroke="#2DD4BF" stroke-opacity="0.7"/>
+    <circle cx="792" cy="286" r="3.5" fill="#2DD4BF"/>
+
+    <!-- Center (920, 210) to Top-Right Card (1120, 96) -->
+    <path d="M 988 178 C 1032 156, 1054 112, 1086 104" stroke="#FBBF24" stroke-opacity="0.7"/>
+    <circle cx="1044" cy="134" r="3.5" fill="#FBBF24"/>
+
+    <!-- Center (920, 210) to Bottom-Right Card (1120, 322) -->
+    <path d="M 988 242 C 1032 264, 1054 308, 1086 316" stroke="#34D399" stroke-opacity="0.7"/>
+    <circle cx="1044" cy="286" r="3.5" fill="#34D399"/>
+  </g>
+
+  <!-- CENTRAL HARNESS RING + LLM CORE -->
+  <g transform="translate(920, 210)" filter="url(#shadow)">
+    <!-- Outer Orbit Ring (Dashed) -->
+    <circle r="86" fill="none" stroke="url(#ring-stroke)" stroke-width="2" stroke-dasharray="8 6" opacity="0.8"/>
+    <!-- Mid Harness Shell -->
+    <circle r="72" fill="#0B162C" stroke="#2DD4BF" stroke-width="2.4"/>
+    <!-- Loop Arrow Arcs on Shell -->
+    <path d="M -56 -44 A 72 72 0 0 1 56 -44" fill="none" stroke="#38BDF8" stroke-width="3" stroke-linecap="round"/>
+    <polygon points="58,-48 64,-38 51,-39" fill="#38BDF8"/>
+    <path d="M 56 44 A 72 72 0 0 1 -56 44" fill="none" stroke="#2DD4BF" stroke-width="3" stroke-linecap="round"/>
+    <polygon points="-58,48 -64,38 -51,39" fill="#2DD4BF"/>
+
+    <!-- Inner LLM Core -->
+    <circle r="48" fill="url(#core-fill)"/>
+    <circle r="48" fill="none" stroke="#C7D2FE" stroke-opacity="0.45" stroke-width="1.4"/>
+    <text x="0" y="-4" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14" font-weight="800" fill="#FFFFFF">HARNESS</text>
+    <text x="0" y="13" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="600" fill="#E0E7FF">loop + tools</text>
+    <text x="0" y="27" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="8.5" fill="#C7D2FE">LiteLLM</text>
+  </g>
+
+  <!-- NODE 1 (TOP-LEFT): CODER -->
+  <g transform="translate(570, 44)" filter="url(#shadow)">
+    <rect width="174" height="114" rx="13" fill="url(#card-bg)" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.5"/>
+    <!-- Window dots -->
+    <circle cx="16" cy="15" r="3.5" fill="#EF4444"/>
+    <circle cx="28" cy="15" r="3.5" fill="#F59E0B"/>
+    <circle cx="40" cy="15" r="3.5" fill="#10B981"/>
+    <text x="158" y="19" text-anchor="end" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#38BDF8">CODER</text>
+    <!-- Code Diff Lines -->
+    <rect x="14" y="32" width="84" height="7" rx="3.5" fill="#334155"/>
+    <rect x="14" y="45" width="122" height="7" rx="3.5" fill="#EF4444" fill-opacity="0.7"/>
+    <rect x="14" y="58" width="140" height="7" rx="3.5" fill="#22C55E" fill-opacity="0.85"/>
+    <rect x="14" y="71" width="106" height="7" rx="3.5" fill="#22C55E" fill-opacity="0.6"/>
+    <!-- Tag -->
+    <rect x="14" y="88" width="146" height="17" rx="5" fill="#0F2942"/>
+    <text x="87" y="99.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="8.8" fill="#7DD3FC">edit · grep · subagent</text>
+  </g>
+
+  <!-- NODE 2 (BOTTOM-LEFT): DATA / PRODUCT CREW -->
+  <g transform="translate(570, 260)" filter="url(#shadow)">
+    <rect width="174" height="114" rx="13" fill="url(#card-bg)" stroke="#2DD4BF" stroke-opacity="0.65" stroke-width="1.5"/>
+    <text x="14" y="21" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#2DD4BF">PM + DATA SCI</text>
+    <!-- Mini Bar Chart -->
+    <rect x="18" y="64" width="18" height="22" rx="3" fill="#14B8A6" fill-opacity="0.5"/>
+    <rect x="44" y="48" width="18" height="38" rx="3" fill="#2DD4BF" fill-opacity="0.8"/>
+    <rect x="70" y="36" width="18" height="50" rx="3" fill="#38BDF8"/>
+    <rect x="96" y="54" width="18" height="32" rx="3" fill="#818CF8" fill-opacity="0.85"/>
+    <rect x="122" y="42" width="18" height="44" rx="3" fill="#F59E0B" fill-opacity="0.85"/>
+    <line x1="14" y1="86" x2="160" y2="86" stroke="#334155" stroke-width="1.2"/>
+    <text x="87" y="102" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="8.8" fill="#99F6E4">spec · model.json · html</text>
+  </g>
+
+  <!-- NODE 3 (TOP-RIGHT): QA REVIEWER -->
+  <g transform="translate(1086, 44)" filter="url(#shadow)">
+    <rect width="156" height="114" rx="13" fill="url(#card-bg)" stroke="#FBBF24" stroke-opacity="0.65" stroke-width="1.5"/>
+    <text x="14" y="21" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#FBBF24">QA REVIEWER</text>
+    <!-- Checkmark Badge + Magnifier -->
+    <circle cx="48" cy="59" r="20" fill="#422006" stroke="#FBBF24" stroke-width="2"/>
+    <path d="M 39 59 L 45.5 65.5 L 58 52" fill="none" stroke="#FDE047" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="78" y="44" width="62" height="7" rx="3.5" fill="#FBBF24" fill-opacity="0.7"/>
+    <rect x="78" y="57" width="48" height="7" rx="3.5" fill="#475569"/>
+    <rect x="78" y="70" width="54" height="7" rx="3.5" fill="#22C55E" fill-opacity="0.7"/>
+    <rect x="14" y="88" width="128" height="17" rx="5" fill="#2B1D07"/>
+    <text x="78" y="99.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="8.8" fill="#FDE68A">read-only · APPROVED</text>
+  </g>
+
+  <!-- NODE 4 (BOTTOM-RIGHT): SECURITY -->
+  <g transform="translate(1086, 260)" filter="url(#shadow)">
+    <rect width="156" height="114" rx="13" fill="url(#card-bg)" stroke="#34D399" stroke-opacity="0.65" stroke-width="1.5"/>
+    <text x="14" y="21" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#34D399">SECURITY</text>
+    <!-- Glowing Shield Icon -->
+    <path d="M 48 37 L 67 44 L 67 60 C 67 72 58 79 48 83 C 38 79 29 72 29 60 L 29 44 Z" fill="#064E3B" stroke="#34D399" stroke-width="2"/>
+    <circle cx="48" cy="56" r="4" fill="#6EE7B7"/>
+    <path d="M 48 60 L 48 68" stroke="#6EE7B7" stroke-width="2.5" stroke-linecap="round"/>
+    <rect x="78" y="45" width="60" height="7" rx="3.5" fill="#34D399" fill-opacity="0.75"/>
+    <rect x="78" y="58" width="46" height="7" rx="3.5" fill="#475569"/>
+    <rect x="78" y="71" width="56" height="7" rx="3.5" fill="#34D399" fill-opacity="0.45"/>
+    <rect x="14" y="88" width="128" height="17" rx="5" fill="#052E24"/>
+    <text x="78" y="99.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="8.8" fill="#6EE7B7">sandbox · vulns · bugs</text>
+  </g>
+</svg>
