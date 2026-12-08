@@ -89,18 +89,36 @@ class Harness:
         on_tool_call: Callable[[str, dict[str, Any]], None] | None = None,
         on_tool_result: Callable[[str, str], None] | None = None,
         confirm_tool: Callable[[str, dict[str, Any]], bool] | None = None,
+        on_wait_start: Callable[[], None] | None = None,
+        on_wait_end: Callable[[], None] | None = None,
     ) -> str:
         """Send a user message, run any tool calls in a loop, and return the final reply."""
         checkpoint = len(self.messages)
         self.messages.append({"role": "user", "content": user_input})
 
+        def _handle_delta(text: str) -> None:
+            if on_wait_end is not None:
+                on_wait_end()
+            if on_delta is not None:
+                on_delta(text)
+
+        delta_cb = _handle_delta if (on_delta is not None or on_wait_end is not None) else None
+
         final_reply = ""
         try:
             for _ in range(self.max_steps):
-                assistant_msg = self._complete_with_retry(
-                    stream=stream,
-                    on_delta=on_delta,
-                )
+                if on_wait_start is not None:
+                    on_wait_start()
+                try:
+                    assistant_msg = self._complete_with_retry(
+                        stream=stream,
+                        on_delta=delta_cb,
+                        on_wait_start=on_wait_start,
+                        on_wait_end=on_wait_end,
+                    )
+                finally:
+                    if on_wait_end is not None:
+                        on_wait_end()
 
                 tool_calls = assistant_msg.get("tool_calls") or []
                 if not tool_calls and not (assistant_msg.get("content") or "").strip():
@@ -189,6 +207,8 @@ class Harness:
         *,
         stream: bool,
         on_delta: Callable[[str], None] | None = None,
+        on_wait_start: Callable[[], None] | None = None,
+        on_wait_end: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         use_stream = stream
         attempts = max(1, self.max_retries + 1)
@@ -206,12 +226,16 @@ class Harness:
                 if not has_content and not has_tools and attempt < attempts - 1:
                     use_stream = False
                     delay = min(2.0 ** (attempt + 1), 8.0)
+                    if on_wait_end is not None:
+                        on_wait_end()
                     sys.stderr.write(
                         f"\n[retry {attempt + 1}/{self.max_retries}] Empty provider response — "
                         f"retrying in {delay:.0f}s (stream=False)...\n"
                     )
                     sys.stderr.flush()
                     time.sleep(delay)
+                    if on_wait_start is not None:
+                        on_wait_start()
                     continue
                 return msg
             except Exception as exc:
@@ -221,12 +245,16 @@ class Harness:
                 if use_stream:
                     # Fall back to non-streaming on retry to avoid mid-stream read timeouts.
                     use_stream = False
+                if on_wait_end is not None:
+                    on_wait_end()
                 sys.stderr.write(
                     f"\n[retry {attempt + 1}/{self.max_retries}] {type(exc).__name__} — "
                     f"retrying in {delay:.0f}s (stream={use_stream})...\n"
                 )
                 sys.stderr.flush()
                 time.sleep(delay)
+                if on_wait_start is not None:
+                    on_wait_start()
         raise RuntimeError("Unreachable retry loop exit")
 
     def _complete_sync(self) -> dict[str, Any]:
